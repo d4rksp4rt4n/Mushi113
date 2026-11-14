@@ -599,6 +599,7 @@ namespace ps2x::iop::detail
             ModuleLoadResult result{true, -1, -1};
             const IopImageLoadResult loaded = IopModuleLoader::load(image, memory, moduleCursor);
             moduleCursor = loaded.nextModuleCursor;
+            memory.setHeapFloor(moduleCursor);
             if (!loaded)
             {
                 if (loaded.error == IopImageLoadError::InvalidElf)

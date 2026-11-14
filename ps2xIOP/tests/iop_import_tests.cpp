@@ -359,12 +359,27 @@ namespace
                expect(call(9u, received, static_cast<uint32_t>(id)) == 0, "PollMbx with a queued message failed") &&
                expect(memory.read32(received) == lowPriority, "PollMbx returned the wrong message");
     }
+    bool testHeapFallsBackBelowHeapBase()
+    {
+        IopMemory memory;
+        memory.reset();
+        const uint32_t mainHeap = IopMemory::HeapLimit - IopMemory::HeapBase;
+        if (!expect(memory.allocate(mainHeap - 0x1b000u) != 0u, "main heap fill failed"))
+            return false;
+        memory.setHeapFloor(0x80100u); // end of loaded modules
+        const uint32_t stream = memory.allocate(0x60000u); // TSNDDRVC stream buffer
+        return expect(stream >= 0x80100u && stream + 0x60000u <= IopMemory::HeapBase,
+                      "a 384KB request should be served from the free RAM below HeapBase") &&
+               expect(!memory.isUnallocated(stream, 0x100u), "the fallback block should be marked allocated") &&
+               expect(memory.isUnallocated(0x80100u, 0x1000u), "the low end of the gap should stay free for modules");
+    }
 }
 
 int main()
 {
     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdSearchFile() ||
-        !testTimrmanPeriodicCallback() || !testMessageBoxes())
+        !testTimrmanPeriodicCallback() || !testMessageBoxes() ||
+        !testHeapFallsBackBelowHeapBase())
         return 1;
     std::cout << "ps2xIOP import tests passed\n";
     return 0;

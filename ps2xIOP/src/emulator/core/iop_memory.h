@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -58,6 +59,10 @@ namespace ps2x::iop::detail
         [[nodiscard]] uint32_t allocate(uint32_t size, uint32_t alignment = 16u, std::optional<uint32_t> fixed = std::nullopt);
         [[nodiscard]] bool freeAllocation(uint32_t address);
         [[nodiscard]] uint32_t maxFreeMemory() const;
+        // RAM between the last loaded module and HeapBase is free on real hardware too; the heap
+        // falls back to it (top-down) once the main heap is exhausted.
+        void setHeapFloor(uint32_t floor) noexcept { m_heapFloor = std::min(floor, HeapBase); }
+        [[nodiscard]] bool isUnallocated(uint32_t address, uint32_t size) const;
         [[nodiscard]] std::optional<Allocation> allocationContaining(uint32_t address) const;
 
         [[nodiscard]] uint32_t interruptStatus() const noexcept { return m_interruptStatus; }
@@ -73,6 +78,7 @@ namespace ps2x::iop::detail
         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
 
     private:
+        [[nodiscard]] uint32_t allocateBelowHeap(uint32_t size, uint32_t alignment);
         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
         void writeHardware32(uint32_t address, uint32_t value);
         void markOwned(uint32_t address, size_t size);
@@ -83,6 +89,7 @@ namespace ps2x::iop::detail
         std::unordered_map<uint32_t, uint32_t> m_hardware;
         std::vector<Allocation> m_allocations;
         uint32_t m_heapCursor = HeapBase;
+        uint32_t m_heapFloor = HeapBase;
         uint32_t m_interruptStatus = 0;
         uint32_t m_interruptMask = 0;
         uint32_t m_interruptControl = 1;

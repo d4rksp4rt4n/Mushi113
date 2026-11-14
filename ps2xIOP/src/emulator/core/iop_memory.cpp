@@ -33,6 +33,7 @@ namespace ps2x::iop::detail
         m_hardware.clear();
         m_allocations.clear();
         m_heapCursor = HeapBase;
+        m_heapFloor = HeapBase;
         m_interruptStatus = 0;
         m_interruptMask = 0;
         m_interruptControl = 1;
@@ -316,7 +317,7 @@ namespace ps2x::iop::detail
                 break;
         }
         if (candidate > HeapLimit || size > HeapLimit - candidate)
-            return 0u;
+            return allocateBelowHeap(size, alignment);
         m_allocations.push_back({candidate, size});
         markOwned(candidate, size);
         m_heapCursor = std::max(m_heapCursor, candidate + size);
@@ -337,9 +338,44 @@ namespace ps2x::iop::detail
         return true;
     }
 
+    uint32_t IopMemory::allocateBelowHeap(uint32_t size, uint32_t alignment)
+    {
+        // Top-down first fit in [m_heapFloor, HeapBase), leaving the low end for later module loads.
+        if (size > HeapBase - m_heapFloor)
+            return 0u;
+        uint32_t candidate = (HeapBase - size) & ~(alignment - 1u);
+        while (candidate >= m_heapFloor)
+        {
+            const auto blocker = std::find_if(m_allocations.begin(), m_allocations.end(),
+                                              [&](const Allocation &block)
+                                              { return candidate < block.address + block.size && block.address < candidate + size; });
+            if (blocker == m_allocations.end())
+            {
+                m_allocations.push_back({candidate, size});
+                markOwned(candidate, size);
+                return candidate;
+            }
+            if (blocker->address < m_heapFloor + size)
+                return 0u;
+            candidate = (blocker->address - size) & ~(alignment - 1u);
+        }
+        return 0u;
+    }
+
+    bool IopMemory::isUnallocated(uint32_t address, uint32_t size) const
+    {
+        return std::none_of(m_allocations.begin(), m_allocations.end(), [&](const Allocation &block)
+                            { return address < block.address + block.size && block.address < address + size; });
+    }
+
     uint32_t IopMemory::maxFreeMemory() const
     {
-        return m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
+        const uint32_t heapFree = m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
+        uint32_t gapTop = HeapBase;
+        for (const auto &block : m_allocations)
+            if (block.address >= m_heapFloor && block.address < HeapBase)
+                gapTop = std::min(gapTop, block.address);
+        return std::max(heapFree, gapTop > m_heapFloor ? gapTop - m_heapFloor : 0u);
     }
 
     std::optional<IopMemory::Allocation> IopMemory::allocationContaining(uint32_t address) const
