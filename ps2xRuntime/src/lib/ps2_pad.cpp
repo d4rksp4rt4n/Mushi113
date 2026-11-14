@@ -1,6 +1,11 @@
 #include "runtime/ps2_pad.h"
 #include "ps2_host_backend.h"
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -117,6 +122,36 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
             clearBit(PAD_START);
         if (IsKeyDown(KEY_TAB))
             clearBit(PAD_SELECT);
+    }
+
+    // Debug: PS2X_AUTOPAD="seconds:mask,..." holds a PAD_* button mask (hex) from that time on,
+    // e.g. "40:8,40.5:0" taps START at 40s. Lets automated runs reach in-game states.
+    static const std::vector<std::pair<double, uint16_t>> s_script = []
+    {
+        std::vector<std::pair<double, uint16_t>> script;
+        if (const char *env = std::getenv("PS2X_AUTOPAD"))
+        {
+            std::stringstream ss(env);
+            std::string item;
+            while (std::getline(ss, item, ','))
+            {
+                const size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                    script.emplace_back(std::stod(item.substr(0, colon)),
+                                        static_cast<uint16_t>(std::stoul(item.substr(colon + 1), nullptr, 16)));
+            }
+        }
+        return script;
+    }();
+    if (!s_script.empty())
+    {
+        static const auto s_start = std::chrono::steady_clock::now();
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_start).count();
+        uint16_t held = 0u;
+        for (const auto &[at, mask] : s_script)
+            if (now >= at)
+                held = mask;
+        clearBit(held);
     }
 
     data[2] = static_cast<uint8_t>(btns & 0xFF);
