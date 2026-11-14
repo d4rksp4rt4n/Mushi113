@@ -326,12 +326,45 @@ namespace
                expect(executor.lastGp == 0x89AB0u, "timer callback lost the registering module GP") &&
                expect(timrman.nextEventCycle(1000u) == 300u, "timer callback return did not rearm compare");
     }
+    bool testMessageBoxes()
+    {
+        IopMemory memory;
+        IopKernel kernel(memory);
+        kernel.reset();
+
+        constexpr uint32_t descriptor = 0x2000u;
+        constexpr uint32_t received = 0x2010u;
+        constexpr uint32_t lowPriority = 0x2100u;
+        constexpr uint32_t highPriority = 0x2200u;
+        memory.write32(descriptor, 0x4u); // MBA_MSPRI
+        memory.write8(lowPriority + 4u, 9u);
+        memory.write8(highPriority + 4u, 1u);
+
+        auto call = [&](uint16_t ordinal, uint32_t a0, uint32_t a1)
+        {
+            IopCpuState cpu{};
+            cpu.gpr[4] = a0;
+            cpu.gpr[5] = a1;
+            const bool handled = kernel.dispatchMessageBoxImport(ordinal, cpu);
+            return handled ? static_cast<int32_t>(cpu.gpr[2]) : -9999;
+        };
+
+        const int id = call(4u, descriptor, 0u);
+        return expect(id > 0, "CreateMbx did not return an id") &&
+               expect(call(9u, received, static_cast<uint32_t>(id)) == -424, "PollMbx on an empty box should fail") &&
+               expect(call(6u, static_cast<uint32_t>(id), lowPriority) == 0, "SendMbx failed") &&
+               expect(call(6u, static_cast<uint32_t>(id), highPriority) == 0, "SendMbx failed") &&
+               expect(call(8u, received, static_cast<uint32_t>(id)) == 0, "ReceiveMbx with a queued message failed") &&
+               expect(memory.read32(received) == highPriority, "MBA_MSPRI box should deliver the higher priority first") &&
+               expect(call(9u, received, static_cast<uint32_t>(id)) == 0, "PollMbx with a queued message failed") &&
+               expect(memory.read32(received) == lowPriority, "PollMbx returned the wrong message");
+    }
 }
 
 int main()
 {
     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdSearchFile() ||
-        !testTimrmanPeriodicCallback())
+        !testTimrmanPeriodicCallback() || !testMessageBoxes())
         return 1;
     std::cout << "ps2xIOP import tests passed\n";
     return 0;

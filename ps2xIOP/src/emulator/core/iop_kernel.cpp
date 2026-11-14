@@ -28,9 +28,11 @@ namespace ps2x::iop::detail
         m_threads.clear();
         m_semaphores.clear();
         m_eventFlags.clear();
+        m_messageBoxes.clear();
         m_nextThreadId = 1;
         m_nextSemaphoreId = 1;
         m_nextEventFlagId = 1;
+        m_nextMessageBoxId = 1;
         m_currentThread = nullptr;
     }
 
@@ -164,7 +166,8 @@ namespace ps2x::iop::detail
             if (it->second.state == IopThreadState::Sleep ||
                 it->second.state == IopThreadState::Delay ||
                 it->second.state == IopThreadState::Semaphore ||
-                it->second.state == IopThreadState::EventFlag)
+                it->second.state == IopThreadState::EventFlag ||
+                it->second.state == IopThreadState::MessageBox)
             {
                 it->second.state = IopThreadState::Ready;
             }
@@ -322,6 +325,7 @@ namespace ps2x::iop::detail
         case IopThreadState::Delay:
         case IopThreadState::Semaphore:
         case IopThreadState::EventFlag:
+        case IopThreadState::MessageBox:
             status = 0x04u;
             break;
         case IopThreadState::Suspended:
@@ -344,6 +348,7 @@ namespace ps2x::iop::detail
         m_memory.write32(outputAddress + 36u, thread.state == IopThreadState::Sleep ? 1u : thread.state == IopThreadState::Delay   ? 2u
                                                                                        : thread.state == IopThreadState::Semaphore ? 3u
                                                                                        : thread.state == IopThreadState::EventFlag ? 4u
+                                                                                       : thread.state == IopThreadState::MessageBox ? 5u
                                                                                                                                    : 0u);
         m_memory.write32(outputAddress + 40u, static_cast<uint32_t>(thread.waitId));
         m_memory.write32(outputAddress + 44u, static_cast<uint32_t>(thread.wakeupCount));
@@ -444,6 +449,107 @@ namespace ps2x::iop::detail
                 m_memory.write32(outputAddress + 20u, waiters);
             }
             setV0(0);
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    bool IopKernel::dispatchMessageBoxImport(uint16_t ordinal, IopCpuState &cpu)
+    {
+        constexpr int32_t kErrorUnknownMbxId = -410;
+        constexpr int32_t kErrorMbxNoMessage = -424;
+        constexpr uint32_t kAttrMessagePriority = 0x4u; // MBA_MSPRI
+        const auto setV0 = [&](int32_t value)
+        {
+            cpu.gpr[2] = static_cast<uint32_t>(value);
+        };
+
+        switch (ordinal)
+        {
+        case 4: // CreateMbx(iop_mbx_t *)
+        {
+            const int id = static_cast<int>(m_nextMessageBoxId++);
+            m_messageBoxes[id].attr = m_memory.read32(cpu.gpr[4]);
+            setV0(id);
+            return true;
+        }
+        case 5: // DeleteMbx(id)
+            setV0(m_messageBoxes.erase(static_cast<int>(cpu.gpr[4])) != 0u ? 0 : kErrorUnknownMbxId);
+            return true;
+        case 6: // SendMbx(id, msg)
+        case 7: // iSendMbx(id, msg)
+        {
+            const int id = static_cast<int>(cpu.gpr[4]);
+            const uint32_t message = cpu.gpr[5];
+            const auto it = m_messageBoxes.find(id);
+            if (it == m_messageBoxes.end())
+            {
+                setV0(kErrorUnknownMbxId);
+                return true;
+            }
+
+            IopThread *receiver = nullptr;
+            for (auto &[threadId, thread] : m_threads)
+            {
+                if (thread.state == IopThreadState::MessageBox && thread.waitId == id &&
+                    (receiver == nullptr || thread.priority < receiver->priority))
+                    receiver = &thread;
+            }
+            if (receiver != nullptr)
+            {
+                if (receiver->waitResultAddress != 0u)
+                    m_memory.write32(receiver->waitResultAddress, message);
+                receiver->cpu.gpr[2] = 0u;
+                receiver->state = IopThreadState::Ready;
+                receiver->waitId = 0;
+                receiver->waitResultAddress = 0;
+            }
+            else
+            {
+                auto &queue = it->second.messages;
+                auto pos = queue.end();
+                if ((it->second.attr & kAttrMessagePriority) != 0u)
+                {
+                    const uint8_t priority = m_memory.read8(message + 4u);
+                    pos = std::find_if(queue.begin(), queue.end(), [&](uint32_t queued)
+                                       { return m_memory.read8(queued + 4u) > priority; });
+                }
+                queue.insert(pos, message);
+            }
+            setV0(0);
+            return true;
+        }
+        case 8: // ReceiveMbx(void **msgvar, id)
+        case 9: // PollMbx(void **msgvar, id)
+        {
+            const uint32_t resultAddress = cpu.gpr[4];
+            const int id = static_cast<int>(cpu.gpr[5]);
+            const auto it = m_messageBoxes.find(id);
+            if (it == m_messageBoxes.end())
+            {
+                setV0(kErrorUnknownMbxId);
+                return true;
+            }
+            auto &queue = it->second.messages;
+            if (!queue.empty())
+            {
+                if (resultAddress != 0u)
+                    m_memory.write32(resultAddress, queue.front());
+                queue.pop_front();
+                setV0(0);
+            }
+            else if (ordinal == 9)
+                setV0(kErrorMbxNoMessage);
+            else if (m_currentThread != nullptr)
+            {
+                m_currentThread->state = IopThreadState::MessageBox;
+                m_currentThread->waitId = id;
+                m_currentThread->waitResultAddress = resultAddress;
+                cpu.yielded = true;
+                setV0(0);
+            }
             return true;
         }
         default:
