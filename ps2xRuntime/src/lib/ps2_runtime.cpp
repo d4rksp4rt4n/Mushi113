@@ -450,6 +450,22 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     s_lastWidth = width;
     s_lastHeight = height;
 
+    // Debug: PS2X_DUMP_FRAMES=<dir> writes every 30th presented frame as <dir>/fNNNNN.ppm.
+    static const char *s_dumpDir = std::getenv("PS2X_DUMP_FRAMES");
+    static uint32_t s_dumpCounter = 0u;
+    if (s_dumpDir && *s_dumpDir && !s_scratch.empty() && width && height && (s_dumpCounter++ % 30u) == 0u)
+    {
+        char name[64];
+        std::snprintf(name, sizeof(name), "/f%05u.ppm", s_dumpCounter - 1u);
+        if (std::FILE *f = std::fopen((std::string(s_dumpDir) + name).c_str(), "wb"))
+        {
+            std::fprintf(f, "P6\n%u %u\n255\n", width, height);
+            for (size_t i = 0; i + 3 < s_scratch.size() && i / 4 < static_cast<size_t>(width) * height; i += 4)
+                std::fwrite(s_scratch.data() + i, 1, 3, f);
+            std::fclose(f);
+        }
+    }
+
     std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
     if (!s_scratch.empty() && width != 0u && height != 0u)
     {
@@ -1063,6 +1079,12 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
         paths.hostRoot = paths.elfDirectory;
         paths.cdRoot = paths.elfDirectory;
         paths.mcRoot = paths.elfDirectory / "mc0";
+    }
+
+    // Games that read by raw LBN (hard-coded disc layout) need the real image: 2048-byte-sector .iso.
+    if (const char *cdImage = std::getenv("PS2X_CD_IMAGE"); cdImage && *cdImage)
+    {
+        paths.cdImage = std::filesystem::path(cdImage);
     }
 
     setIoPaths(paths);
@@ -2428,7 +2450,20 @@ void PS2Runtime::run()
                                                << " gsw=" << curGs
                                                << " vif=" << curVif
                                                << std::endl);
-
+                for (const auto &t : eeSnapshot.threads)
+                {
+                    RUNTIME_LOG("[run:thread] id=" << t.id << " pc=0x" << std::hex << t.pc << " ra=0x" << t.ra
+                                                   << " entry=0x" << t.entry << std::dec
+                                                   << " prio=" << t.currentPriority
+                                                   << " status=" << static_cast<int>(t.status)
+                                                   << " wait=" << static_cast<int>(t.waitReason) << ":" << t.waitId
+                                                   << " running=" << (t.id == eeSnapshot.runningThreadId) << std::endl);
+                }
+                for (const auto &s : eeSnapshot.semaphores)
+                {
+                    if (s.waiters)
+                        RUNTIME_LOG("[run:sema] id=" << s.id << " count=" << s.count << "/" << s.maxCount << " waiters=" << s.waiters << std::endl);
+                }
             }
         });
         uint32_t presentWidth = FB_WIDTH;
