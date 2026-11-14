@@ -754,6 +754,16 @@ int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
         return KE_ILLEGAL_PRIORITY;
     }
 
+    if (!interruptSafe)
+    {
+        // A yield costs ~25us of host time (dispatcher transfer) but was charged ~100 guest cycles,
+        // so yield-polling loops (e.g. the SCE MPEG player) ran guest time at ~1% of real speed and
+        // starved vsync/timer/IOP progress. Charge a realistic syscall+reschedule cost; host pacing
+        // still caps guest time at real time, so overcharging can't make games run fast.
+        // Limitation: flat cost; per-syscall cycle table if other syscalls show the same starvation.
+        constexpr uint32_t kRotateYieldCycles = 8192u;
+        accountCycles(kRotateYieldCycles);
+    }
     GuestThread *self = currentThread();
     if (self && self->currentPriority == priority)
     {

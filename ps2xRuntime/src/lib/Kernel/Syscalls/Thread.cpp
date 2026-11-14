@@ -180,9 +180,16 @@ namespace ps2_syscalls
         setReturnS32(ctx, KE_OK);
     }
 
-    void InitThread(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    void InitThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        // libkernel's InitThread ends with ChangeThreadPriority(GetThreadId(), 1). Games rely on it:
+        // e.g. the SCE MPEG player yields with RotateThreadReadyQueue(1) to its priority-1 workers,
+        // which never run if main stays at priority 0. (The SDK's idle thread isn't needed here.)
+        EeScheduler &ee = scheduler(rdram, ctx, runtime);
+        int oldPriority = 0;
+        (void)ee.changePriority(EeScheduler::kMainThreadId, 1, false, oldPriority);
         setReturnS32(ctx, EeScheduler::kMainThreadId);
+        ee.transferIfRequested(false);
     }
 
     void CreateThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
