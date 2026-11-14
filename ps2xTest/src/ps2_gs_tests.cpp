@@ -558,7 +558,10 @@ void register_ps2_gs_tests()
             std::memcpy(&xyoffset10Addr, rdram.data() + kEnvAddr + kXYOffset1AddrOffset, sizeof(xyoffset10Addr));
 
             t.Equals((dispfb0 >> 9) & 0x3Fu, 10ull, "dbuff display env should seed FBW from width");
-            t.Equals(dispfb0 & 0x1FFull, 140ull,
+            uint64_t dispfb1Seeded = 0u;
+            std::memcpy(&dispfb1Seeded, rdram.data() + kEnvAddr + kDispEnvSize + kDispFbOffset, sizeof(dispfb1Seeded));
+            t.Equals(dispfb0 & 0x1FFull, 0ull, "id 0 should display buffer 0 (libgraph convention)");
+            t.Equals(dispfb1Seeded & 0x1FFull, 140ull,
                      "buffer 1 should start right after one 640x448 CT32 buffer, not at the z-buffer address");
             t.Equals((display0 >> 32) & 0x0FFFull, 639ull, "dbuff display env should seed DW from width");
             t.Equals((display0 >> 44) & 0x07FFull, 447ull, "dbuff display env should seed DH from height");
@@ -647,8 +650,10 @@ void register_ps2_gs_tests()
             setRegU32(ctx, 5, 0u);
             ps2_stubs::sceGsSwapDBuffDc(rdram.data(), &ctx, &runtime);
 
+            // id 0 draws into (and clears) buffer 1, which starts at FBP 140 for 640x448 CT32.
+            constexpr uint32_t kBuffer1Offset = 140u * 8192u;
             uint32_t clearedPixel = 0u;
-            std::memcpy(&clearedPixel, runtime.memory().getGSVRAM(), sizeof(clearedPixel));
+            std::memcpy(&clearedPixel, runtime.memory().getGSVRAM() + kBuffer1Offset, sizeof(clearedPixel));
             t.Equals(clearedPixel, kClearColor,
                      "sceGsSwapDBuffDc should execute the seeded clear packet against the active draw buffer");
 
@@ -656,7 +661,7 @@ void register_ps2_gs_tests()
             constexpr uint32_t kMidY = 200u;
             const uint32_t kMidOffset = ((kMidY * 640u) + kMidX) * 4u;
             uint32_t clearedMidPixel = 0u;
-            std::memcpy(&clearedMidPixel, runtime.memory().getGSVRAM() + kMidOffset, sizeof(clearedMidPixel));
+            std::memcpy(&clearedMidPixel, runtime.memory().getGSVRAM() + kBuffer1Offset + kMidOffset, sizeof(clearedMidPixel));
             t.Equals(clearedMidPixel, kClearColor,
                      "sceGsSwapDBuffDc should clear the interior of the active draw buffer, not just the first pixel");
         });
@@ -703,7 +708,8 @@ void register_ps2_gs_tests()
             ps2_stubs::sceGsSwapDBuffDc(rdram.data(), &ctx, &runtime);
 
             uint32_t clearedPixel = 0u;
-            std::memcpy(&clearedPixel, runtime.memory().getGSVRAM(), sizeof(clearedPixel));
+            constexpr uint32_t kBuffer1Offset = 140u * 8192u; // id 0 clears buffer 1 (640x448 CT32)
+            std::memcpy(&clearedPixel, runtime.memory().getGSVRAM() + kBuffer1Offset, sizeof(clearedPixel));
             t.Equals(clearedPixel, kClearColor,
                      "sceGsSwapDBuffDc should honor a clear packet seeded from register-based trailing args");
         });
