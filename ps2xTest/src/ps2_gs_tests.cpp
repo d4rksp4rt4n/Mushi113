@@ -12,6 +12,7 @@
 #include "Stubs/Helpers/Support.h"
 #include "Stubs/GS.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -3943,6 +3944,45 @@ void register_ps2_gs_tests()
 
             t.IsTrue(sawFilledRow,
                      "triangle fan quad should light at least one framebuffer row");
+        });
+
+        tc.Run("sceGsExecLoadImage uploads a 256KB image to the given block address", [](TestCase &t)
+        {
+            PS2Runtime runtime;
+            t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
+            uint8_t *const rdram = runtime.memory().getRDRAM();
+            constexpr uint32_t kImageAddr = 0x4000u;
+            constexpr uint32_t kSrcAddr = 0x100000u;
+            constexpr uint32_t kTbp = 0x2008u; // SLPS-20488 title texture
+            constexpr uint32_t kSize = 256u;
+            constexpr uint32_t kBytes = kSize * kSize * 4u; // CT32
+
+            writeGsImageTest(rdram, kImageAddr, GsImageMem{0u, 0u, kSize, kSize, kTbp, 4u, 0u});
+            for (uint32_t i = 0; i < kBytes; ++i)
+                rdram[kSrcAddr + i] = static_cast<uint8_t>(i * 7u + (i >> 9) * 13u + 1u);
+
+            R5900Context loadCtx{};
+            setRegU32(loadCtx, 4, kImageAddr);
+            setRegU32(loadCtx, 5, kSrcAddr);
+            ps2_stubs::sceGsExecLoadImage(rdram, &loadCtx, &runtime);
+            t.Equals(static_cast<int32_t>(getRegU32Test(loadCtx, 2)), 0, "a 256KB upload should succeed");
+
+            const uint8_t *vram = runtime.memory().getGSVRAM();
+            constexpr uint32_t kBase = kTbp * 256u;
+            const bool belowUntouched = std::all_of(vram, vram + kBase, [](uint8_t b) { return b == 0u; });
+            const bool regionWritten = std::any_of(vram + kBase, vram + kBase + kBytes, [](uint8_t b) { return b != 0u; });
+            t.IsTrue(belowUntouched && regionWritten, "upload should land at DBP 0x2008, not DBP*8");
+            expectGuestHeapReusable(t, runtime, "sceGsExecLoadImage should free its packet");
+
+            const uint32_t points[][2] = {{0u, 0u}, {1u, 0u}, {100u, 200u}, {255u, 255u}};
+            for (const auto &p : points)
+            {
+                uint32_t expected = 0u;
+                uint32_t actual = 0u;
+                std::memcpy(&expected, rdram + kSrcAddr + (p[1] * kSize + p[0]) * 4u, 4u);
+                std::memcpy(&actual, vram + GSPSMCT32::addrPSMCT32(kTbp, 4u, p[0], p[1]), 4u);
+                t.Equals(actual, expected, "CT32 texel should match the source pixel");
+            }
         });
 
         tc.Run("sceGsExecLoadImage and sceGsExecStoreImage roundtrip and free guest packets", [](TestCase &t)

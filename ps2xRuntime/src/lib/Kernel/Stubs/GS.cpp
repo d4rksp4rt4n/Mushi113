@@ -611,11 +611,17 @@ namespace ps2_stubs
 
         uint32_t fbw = img.vram_width ? img.vram_width : std::max<uint32_t>(1, (img.width + 63) / 64);
         const uint32_t totalImageBytes = rowBytes * static_cast<uint32_t>(img.height);
-        const uint32_t headerQwc = 6u;
         const uint32_t imageQwc = (totalImageBytes + 15u) / 16u;
-        const uint32_t totalQwc = headerQwc + imageQwc;
+        // An IMAGE GIFtag carries at most 0x7FFF qwords, so big images go in several chunks.
+        constexpr uint32_t kMaxImageChunkQwc = 0x7FFFu;
+        const uint32_t chunkCount = std::max<uint32_t>(1u, (imageQwc + kMaxImageChunkQwc - 1u) / kMaxImageChunkQwc);
 
-        uint32_t pktAddr = runtime->guestMalloc(totalQwc * 16u, 16u);
+        // Small packet: A+D header (5 qw), one IMAGE GIFtag per chunk, then the DMA chain tags.
+        // The pixels are referenced in place, so a large upload never needs a guest heap copy.
+        const uint32_t headerQwc = 5u;
+        const uint32_t tagBase = headerQwc + chunkCount;
+        const uint32_t packetQwc = tagBase + 1u + 2u * chunkCount;
+        uint32_t pktAddr = runtime->guestMalloc(packetQwc * 16u, 16u);
         if (pktAddr == 0)
         {
             setReturnS32(ctx, -1);
@@ -623,19 +629,18 @@ namespace ps2_stubs
         }
 
         uint8_t *pkt = getMemPtr(rdram, pktAddr);
-        const uint8_t *src = getConstMemPtr(rdram, srcAddr);
-        if (!pkt || !src)
+        if (!pkt || !getConstMemPtr(rdram, srcAddr))
         {
             runtime->guestFree(pktAddr);
             setReturnS32(ctx, -1);
             return;
         }
 
-        uint32_t dbp = (static_cast<uint32_t>(img.vram_addr) * 2048u) / 256u;
-        uint32_t dsax = static_cast<uint32_t>(img.x);
-        uint32_t dsay = static_cast<uint32_t>(img.y);
+        // sceGsSetDefLoadImage takes DBP as a block address (word address / 64), like BITBLTBUF.
+        const uint32_t dbp = img.vram_addr;
+        const uint32_t dsax = static_cast<uint32_t>(img.x);
+        const uint32_t dsay = static_cast<uint32_t>(img.y);
 
-        // Full messy
         uint64_t *q = reinterpret_cast<uint64_t *>(pkt);
         q[0] = makeGiftagAplusD(4u);
         q[1] = 0xEULL;
@@ -649,18 +654,36 @@ namespace ps2_stubs
         q[7] = 0x52ULL;
         q[8] = 0ULL;
         q[9] = 0x53ULL;
-        q[10] = (static_cast<uint64_t>(2) << 58) | (static_cast<uint64_t>(imageQwc) & 0x7FFF) |
-                (1ULL << 15);
-        q[11] = 0ULL;
 
-        std::memcpy(pkt + headerQwc * 16u, src, totalImageBytes);
+        auto dmaTag = [](uint32_t id, uint32_t qwc, uint32_t addr)
+        {
+            return (static_cast<uint64_t>(addr) << 32) | (static_cast<uint64_t>(id) << 28) | (qwc & 0xFFFFu);
+        };
+        constexpr uint32_t kTagRef = 3u;
+        constexpr uint32_t kTagRefe = 0u;
+        uint64_t *tags = q + tagBase * 2u;
+        tags[0] = dmaTag(kTagRef, headerQwc, pktAddr);
+        tags[1] = 0ULL;
+        for (uint32_t chunk = 0; chunk < chunkCount; ++chunk)
+        {
+            const uint32_t chunkQwc = std::min(kMaxImageChunkQwc, imageQwc - chunk * kMaxImageChunkQwc);
+            const bool last = chunk + 1u == chunkCount;
+            const uint32_t gifTagQw = headerQwc + chunk;
+            q[gifTagQw * 2u] = (static_cast<uint64_t>(2) << 58) | chunkQwc | (last ? (1ULL << 15) : 0ULL);
+            q[gifTagQw * 2u + 1u] = 0ULL;
+            uint64_t *pair = tags + 2u + chunk * 4u;
+            pair[0] = dmaTag(kTagRef, 1u, pktAddr + gifTagQw * 16u);
+            pair[1] = 0ULL;
+            pair[2] = dmaTag(last ? kTagRefe : kTagRef, chunkQwc, srcAddr + chunk * kMaxImageChunkQwc * 16u);
+            pair[3] = 0ULL;
+        }
 
         constexpr uint32_t GIF_CHANNEL = 0x1000A000;
-        constexpr uint32_t CHCR_STR_MODE0 = 0x101u;
+        constexpr uint32_t CHCR_STR_CHAIN = 0x105u;
         auto &mem = runtime->memory();
-        mem.writeIORegister(GIF_CHANNEL + 0x10u, pktAddr);
-        mem.writeIORegister(GIF_CHANNEL + 0x20u, totalQwc & 0xFFFFu);
-        mem.writeIORegister(GIF_CHANNEL + 0x00u, CHCR_STR_MODE0);
+        mem.writeIORegister(GIF_CHANNEL + 0x20u, 0u);
+        mem.writeIORegister(GIF_CHANNEL + 0x30u, pktAddr + tagBase * 16u);
+        mem.writeIORegister(GIF_CHANNEL + 0x00u, CHCR_STR_CHAIN);
         mem.processPendingTransfers();
         runtime->guestFree(pktAddr);
 
@@ -696,7 +719,7 @@ namespace ps2_stubs
             return;
         }
 
-        uint32_t sbp = (static_cast<uint32_t>(img.vram_addr) * 2048u) / 256u;
+        const uint32_t sbp = img.vram_addr; // block address, as passed to sceGsSetDefStoreImage
         uint64_t bitbltbuf = (static_cast<uint64_t>(sbp & 0x3FFFu) << 0) |
                              (static_cast<uint64_t>(fbw & 0x3Fu) << 16) |
                              (static_cast<uint64_t>(img.psm & 0x3Fu) << 24) |
