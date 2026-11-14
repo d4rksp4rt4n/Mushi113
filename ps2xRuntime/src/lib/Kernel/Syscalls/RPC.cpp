@@ -349,6 +349,18 @@ namespace ps2_syscalls
         const uint32_t sendBuf = getRegU32(ctx, 7);
         const uint32_t stackPointer = getRegU32(ctx, 29);
 
+        // Debug: PS2X_RPC_LOG=1 logs every EE->IOP RPC call (number, mode, caller, first 16 sent bytes).
+        static const bool s_rpcLog = std::getenv("PS2X_RPC_LOG") != nullptr;
+        if (s_rpcLog)
+        {
+            std::cerr << "[rpc] client=0x" << std::hex << clientPtr << " num=0x" << rpcNum << " mode=" << mode
+                      << " ra=0x" << getRegU32(ctx, 31) << " send=";
+            const uint8_t *bytes = getConstMemPtr(rdram, sendBuf);
+            for (uint32_t i = 0; bytes && i < 16u; ++i)
+                std::cerr << static_cast<uint32_t>(bytes[i]) << (i % 4u == 3u ? " " : ".");
+            std::cerr << std::dec << std::endl;
+        }
+
         const uint32_t sendSizeRegisters = getRegU32(ctx, 8);
         const uint32_t receiveBufferRegisters = getRegU32(ctx, 9);
         const uint32_t receiveSizeRegisters = getRegU32(ctx, 10);
@@ -605,6 +617,14 @@ namespace ps2_syscalls
                     rpcZeroRdram(rdram, receiveBuffer, receiveSize);
                     zeroedFallback = true;
                 }
+            }
+            if (s_rpcLog)
+            {
+                uint32_t reply = 0u;
+                if (const uint8_t *bytes = getConstMemPtr(rdram, receiveBuffer); bytes && receiveSize >= 4u)
+                    std::memcpy(&reply, bytes, 4u);
+                std::cerr << "[rpc:done] num=0x" << std::hex << rpcNum << " handled=" << handled
+                          << " reply=0x" << reply << std::dec << std::endl;
             }
 
             auto completeClient = [=](R5900Context &base, bool callbackCompleted)

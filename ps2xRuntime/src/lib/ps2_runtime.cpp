@@ -2419,8 +2419,18 @@ void PS2Runtime::run()
         gameThreadFinished.store(true, std::memory_order_release); });
 
     uint64_t tick = 0;
+    // Debug: PS2X_TICK_LOG=1 samples the live guest pc/ra and guest vsync count every 30 host frames,
+    // without the per-function cost of the aggressive-log build.
+    static const bool s_tickLog = std::getenv("PS2X_TICK_LOG") != nullptr;
+    uint64_t sampleTick = 0;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
+        if (s_tickLog && (++sampleTick % 30u) == 0u)
+        {
+            std::cerr << "[tick] host=" << sampleTick << " vsync=" << m_eeScheduler->currentVSyncTick() << std::hex
+                      << " pc=0x" << m_debugPc.load(std::memory_order_relaxed)
+                      << " ra=0x" << m_debugRa.load(std::memory_order_relaxed) << std::dec << std::endl;
+        }
         PS2_IF_AGRESSIVE_LOGS({
             tick++;
             if ((tick % 120) == 0)

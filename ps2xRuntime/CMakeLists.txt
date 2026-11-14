@@ -498,7 +498,8 @@ if(PS2X_DEFAULT_BOOT_ELF_DEFINE)
 endif()
 
 if(MSVC)
-    target_compile_options(ps2EntryRunner PRIVATE /FS)
+    # /MP: compile the runner's hundreds of unity batches in parallel (MSBuild otherwise runs them serially).
+    target_compile_options(ps2EntryRunner PRIVATE /FS /MP)
 endif()
 
 target_include_directories(ps2_runtime PUBLIC
