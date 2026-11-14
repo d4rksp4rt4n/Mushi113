@@ -376,6 +376,31 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         return false;
     }
 
+    // Host work that charges no guest cycles (VU1/GS emulation inside DMA kicks, HLE stubs) lets the
+    // guest clock fall behind real time, and vsync then arrives late (SLPS-20488 ran at ~40% speed).
+    // Once an event's real-time deadline has passed, advance the guest clock to its cycle deadline.
+    uint64_t catchUpCycles = 0u;
+    {
+        std::lock_guard lock(m_eventMutex);
+        const auto now = std::chrono::steady_clock::now();
+        for (const ScheduledEvent &item : m_deadlines)
+        {
+            if (item.hostDeadline <= now && item.deadlineCycle > m_eeCycle)
+                catchUpCycles = std::max(catchUpCycles, item.deadlineCycle - m_eeCycle);
+        }
+    }
+    if (catchUpCycles != 0u)
+    {
+        while (catchUpCycles > 0u)
+        {
+            const uint32_t step = static_cast<uint32_t>(std::min<uint64_t>(catchUpCycles, 0x40000000u));
+            accountCycles(step);
+            catchUpCycles -= step;
+        }
+        m_checkpointPending.store(true, std::memory_order_release);
+        return true;
+    }
+
     const GuestThread *running = currentThread();
     if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
     {
