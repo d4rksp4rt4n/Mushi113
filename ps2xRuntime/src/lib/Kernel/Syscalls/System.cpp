@@ -528,6 +528,9 @@ namespace ps2_syscalls
         else if (stack != 0u)
         {
             initialStack = stack;
+            // Real interrupt handlers run on the kernel stack; ours borrow guest RAM, which must not
+            // overlap this stack (SLPS-20488 puts it at 0x1F80000-0x2000000, and vsync clobbered it).
+            runtime->excludeAsyncCallbackStackRegion(stack, sp);
         }
 
         scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));

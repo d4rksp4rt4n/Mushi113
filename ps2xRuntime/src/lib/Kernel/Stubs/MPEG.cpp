@@ -2458,9 +2458,14 @@ namespace ps2_stubs
         // Only the producer/demux EOF is authoritative. A sequence_end_code can
         // be observed while more PSS data is still buffered, and a decoder
         // failure before producer EOF may still recover on a later sequence.
+        // Games that feed PSS from their own file reader never start a CD stream,
+        // so no producer EOF ever arrives; the parsed program end code is all
+        // they have (e.g. SLPS-20488 reading SYS/D3LOGO.PSS).
+        const bool usesCdStream = g_mpeg_stub_state.cdStreamGeneration != 0u;
         const bool producerEnded =
-            g_mpeg_stub_state.currentCdStreamEofSeen &&
-            playback.cdStreamGeneration == g_mpeg_stub_state.cdStreamGeneration;
+            !usesCdStream ||
+            (g_mpeg_stub_state.currentCdStreamEofSeen &&
+             playback.cdStreamGeneration == g_mpeg_stub_state.cdStreamGeneration);
         const bool ended = producerEnded &&
                            (playback.streamEnded || (playback.decoderFailed && playback.sawInput));
         const uint64_t presentationEnd = playback.presentationEndTickQ32;

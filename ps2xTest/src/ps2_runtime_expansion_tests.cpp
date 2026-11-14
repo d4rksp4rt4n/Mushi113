@@ -746,6 +746,46 @@ void register_ps2_runtime_expansion_tests()
             runtime.requestStop();
         });
 
+        tc.Run("async callback stacks stay below a main stack placed at the top of RAM", [](TestCase &t)
+        {
+            PS2Runtime runtime;
+            runtime.excludeAsyncCallbackStackRegion(0x01F80000u, PS2_RAM_SIZE);
+            const uint32_t top = runtime.reserveAsyncCallbackStack(0x4000u, 16u);
+            t.IsTrue(top != 0u && top <= 0x01F80000u, "callback stack must not overlap the main stack");
+        });
+
+        tc.Run("sceMpegIsEnd honors the PSS program end when no CD stream feeds the demuxer", [](TestCase &t)
+        {
+            PS2Runtime runtime;
+            std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);
+            constexpr uint32_t kMpegAddr = 0x00120000u;
+            constexpr uint32_t kEndAddr = 0x00128000u;
+            const uint8_t programEnd[] = {0x00u, 0x00u, 0x01u, 0xB9u};
+            std::memcpy(rdram.data() + kEndAddr, programEnd, sizeof(programEnd));
+
+            auto demuxEndThenIsEnd = [&]()
+            {
+                R5900Context demuxCtx{};
+                setRegU32(demuxCtx, 4, kMpegAddr);
+                setRegU32(demuxCtx, 5, kEndAddr);
+                setRegU32(demuxCtx, 6, sizeof(programEnd));
+                setRegU32(demuxCtx, 7, kEndAddr);
+                setRegU32(demuxCtx, 8, sizeof(programEnd));
+                ps2_stubs::sceMpegDemuxPssRing(rdram.data(), &demuxCtx, &runtime);
+                R5900Context endCtx{};
+                setRegU32(endCtx, 4, kMpegAddr);
+                ps2_stubs::sceMpegIsEnd(rdram.data(), &endCtx, &runtime);
+                return getRegS32(endCtx, 2);
+            };
+
+            ps2_stubs::resetMpegStubState();
+            t.Equals(demuxEndThenIsEnd(), 1, "file-fed PSS should end at the program end code");
+
+            ps2_stubs::resetMpegStubState();
+            ps2_stubs::notifyMpegCdStreamStart();
+            t.Equals(demuxEndThenIsEnd(), 0, "CD-streamed PSS should still wait for the producer EOF");
+        });
+
         tc.Run("sceMpegGetPicture blocks as a typed scheduler wait and resumes on EOF", [](TestCase &t)
         {
             PS2Runtime runtime;

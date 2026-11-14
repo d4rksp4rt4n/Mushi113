@@ -2013,6 +2013,17 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
     return top - 0x10u;
 }
 
+void PS2Runtime::excludeAsyncCallbackStackRegion(uint32_t base, uint32_t end)
+{
+    std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+    // Limitation: only lowers the bump top, so the region must sit at the top of the
+    // callback area (true for SetupThread stacks); stacks already handed out stay put.
+    if (end > m_asyncCallbackStackFloor && base < m_asyncCallbackStackTop)
+    {
+        m_asyncCallbackStackTop = std::max(base, m_asyncCallbackStackFloor);
+    }
+}
+
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
     try

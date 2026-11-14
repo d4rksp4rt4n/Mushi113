@@ -384,6 +384,8 @@ public:
     uint32_t guestHeapEnd() const;
     uint32_t guestHeapLimit() const;
     uint32_t reserveAsyncCallbackStack(uint32_t size, uint32_t alignment = 16u);
+    // Keep callback stacks out of a guest-owned region (e.g. a main stack placed at the top of RAM).
+    void excludeAsyncCallbackStackRegion(uint32_t base, uint32_t end);
 
     void drainCompletedDmacHandlers(uint8_t *rdram);
 
