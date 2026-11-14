@@ -926,7 +926,11 @@ namespace ps2_stubs
             zbufAddr = getRegU32(&temp, 2);
         }
 
-        const uint32_t fbp1 = zbufAddr;
+        // Buffer 1 starts right after buffer 0 (pages are 64x32, or 64x64 for 16-bit PSMs).
+        // zbufaddr is past *both* buffers, so using it here put buffer 1 at twice the offset
+        // games draw into (SLPS-20488 640x224 CT24: draws at FBP 70, displayed FBP 140).
+        const uint32_t pageRows = (psm & 2u) != 0u ? 64u : 32u;
+        const uint32_t fbp1 = fbw * ((h + pageRows - 1u) / pageRows);
         const uint64_t dispfb0 = makeDispFb(fbp1, fbw, psm, 0u, 0u);
         const uint64_t dispfb1 = makeDispFb(0u, fbw, psm, 0u, 0u);
 
