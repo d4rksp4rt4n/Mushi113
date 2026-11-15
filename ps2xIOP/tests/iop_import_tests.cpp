@@ -1,6 +1,7 @@
 #include "emulator/core/iop_cpu.h"
 #include "emulator/core/iop_kernel.h"
 #include "emulator/core/iop_memory.h"
+#include "emulator/core/iop_spu2.h"
 #include "emulator/imports/iop_cdvd.h"
 #include "emulator/imports/iop_imports.h"
 #include "emulator/imports/iop_loadcore.h"
@@ -373,13 +374,55 @@ namespace
                expect(!memory.isUnallocated(stream, 0x100u), "the fallback block should be marked allocated") &&
                expect(memory.isUnallocated(0x80100u, 0x1000u), "the low end of the gap should stay free for modules");
     }
+    bool testSpu2VoiceStatus()
+    {
+        IopSpu2 spu;
+        constexpr uint32_t kBlock = 28u * IopSpu2::kCyclesPerSample; // one ADPCM block at pitch 0x1000
+        constexpr uint32_t kEnvx0 = 0x00Au, kEnvx1 = 0x01Au;
+        constexpr uint32_t kEndxLo = 0x340u, kKonLo = 0x1A0u, kKoffLo = 0x1A4u;
+
+        // Sample RAM: voice 0 = three blocks, one-shot (END); voice 1 = two blocks, looping (END|REPEAT).
+        uint8_t samples[5 * 16] = {};
+        samples[2 * 16 + 1] = 0x01u;
+        samples[3 * 16 + 1] = 0x04u;
+        samples[4 * 16 + 1] = 0x03u;
+        spu.write16(0x1A8u, 0u, 0u);      // TSA high
+        spu.write16(0x1AAu, 0x1000u, 0u); // TSA low: word address 0x1000
+        spu.dmaWrite(0u, samples, sizeof(samples));
+
+        spu.write16(0x004u, 0x1000u, 0u);       // voice 0 pitch
+        spu.write16(0x1C2u, 0x1000u, 0u);       // voice 0 SSA low
+        spu.write16(0x014u, 0x1000u, 0u);       // voice 1 pitch
+        spu.write16(0x1CEu, 0x1000u + 24u, 0u); // voice 1 SSA low (block 3, in words)
+        spu.write16(kKonLo, 0x3u, 0u);
+
+        auto read = [&](uint32_t reg, uint64_t cycle)
+        {
+            uint16_t value = 0xFFFFu;
+            return spu.read16(reg, cycle, value) ? value : uint16_t{0xEEEEu};
+        };
+
+        if (!expect(read(kEnvx0, kBlock) != 0u, "a keyed-on voice should report a live envelope") ||
+            !expect(read(kEndxLo, kBlock) == 0u, "ENDX should stay clear before the end block"))
+            return false;
+
+        const uint64_t later = 4ull * kBlock;
+        if (!expect(read(kEnvx0, later) == 0u, "a one-shot sample should mute its voice at the end block") ||
+            !expect((read(kEndxLo, later) & 0x1u) != 0u, "ENDX should latch for the finished one-shot voice") ||
+            !expect(read(kEnvx1, later) != 0u, "a looping sample should keep its voice alive") ||
+            !expect((read(kEndxLo, later) & 0x2u) != 0u, "ENDX should latch when a looping voice passes its end block"))
+            return false;
+
+        spu.write16(kKoffLo, 0x2u, later);
+        return expect(read(kEnvx1, later + 100ull * kBlock) == 0u, "key-off should release the voice");
+    }
 }
 
 int main()
 {
     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdSearchFile() ||
         !testTimrmanPeriodicCallback() || !testMessageBoxes() ||
-        !testHeapFallsBackBelowHeapBase())
+        !testHeapFallsBackBelowHeapBase() || !testSpu2VoiceStatus())
         return 1;
     std::cout << "ps2xIOP import tests passed\n";
     return 0;

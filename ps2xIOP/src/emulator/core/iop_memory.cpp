@@ -31,6 +31,7 @@ namespace ps2x::iop::detail
         std::fill(m_owned.begin(), m_owned.end(), uint8_t{0});
         std::fill(m_scratch.begin(), m_scratch.end(), uint8_t{0});
         m_hardware.clear();
+        m_spu2.reset();
         m_allocations.clear();
         m_heapCursor = HeapBase;
         m_heapFloor = HeapBase;
@@ -64,6 +65,12 @@ namespace ps2x::iop::detail
             uint16_t value;
             std::memcpy(&value, m_ram.data() + phys, sizeof(value));
             return value;
+        }
+        if (phys >= Spu2Base && phys < Spu2Base + IopSpu2::kRegisterSpan)
+        {
+            uint16_t spuValue = 0u;
+            if (m_spu2.read16(phys - Spu2Base, m_cycleSource ? *m_cycleSource : 0u, spuValue))
+                return spuValue;
         }
         return static_cast<uint16_t>(read8(address) | (static_cast<uint16_t>(read8(address + 1u)) << 8u));
     }
@@ -122,6 +129,8 @@ namespace ps2x::iop::detail
             markOwned(phys, sizeof(value));
             return;
         }
+        if (phys >= Spu2Base && phys < Spu2Base + IopSpu2::kRegisterSpan)
+            m_spu2.write16(phys - Spu2Base, value, m_cycleSource ? *m_cycleSource : 0u);
         write8(address, static_cast<uint8_t>(value));
         write8(address + 1u, static_cast<uint8_t>(value >> 8u));
     }
@@ -270,6 +279,17 @@ namespace ps2x::iop::detail
         const uint32_t wordsPerBlock = std::max<uint32_t>(blockControl & 0xFFFFu, 1u);
         const uint32_t blockCount = std::max<uint32_t>(blockControl >> 16u, 1u);
         const uint64_t transferWords = static_cast<uint64_t>(wordsPerBlock) * blockCount;
+        // CHCR bit 0: direction, 1 = from IOP RAM to the SPU2. Keep the samples so voice status
+        // (ADPCM end/loop flags) can be derived from them.
+        if ((value & 1u) != 0u)
+        {
+            uint32_t source = 0u;
+            if (const auto current = m_hardware.find(address - 2u * sizeof(uint32_t)); current != m_hardware.end())
+                source = physicalAddress(current->second);
+            const uint64_t bytes = transferWords * 4u;
+            if (source < RamSize && bytes <= RamSize - source)
+                m_spu2.dmaWrite(secondCore ? 1u : 0u, m_ram.data() + source, static_cast<size_t>(bytes));
+        }
         m_dmaStart = DmaStart{
             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
             std::max<uint64_t>(transferWords * 2u, 64u),

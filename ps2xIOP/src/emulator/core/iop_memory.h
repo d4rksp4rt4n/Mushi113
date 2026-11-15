@@ -1,5 +1,7 @@
 #pragma once
 
+#include "iop_spu2.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -62,6 +64,8 @@ namespace ps2x::iop::detail
         // RAM between the last loaded module and HeapBase is free on real hardware too; the heap
         // falls back to it (top-down) once the main heap is exhausted.
         void setHeapFloor(uint32_t floor) noexcept { m_heapFloor = std::min(floor, HeapBase); }
+        // Emulated IOP cycle counter, used to advance SPU2 voice status in emulated time.
+        void setCycleSource(const uint64_t *cycles) noexcept { m_cycleSource = cycles; }
         [[nodiscard]] bool isUnallocated(uint32_t address, uint32_t size) const;
         [[nodiscard]] std::optional<Allocation> allocationContaining(uint32_t address) const;
 
@@ -94,5 +98,7 @@ namespace ps2x::iop::detail
         uint32_t m_interruptMask = 0;
         uint32_t m_interruptControl = 1;
         std::optional<DmaStart> m_dmaStart;
+        mutable IopSpu2 m_spu2;
+        const uint64_t *m_cycleSource = nullptr;
     };
 }

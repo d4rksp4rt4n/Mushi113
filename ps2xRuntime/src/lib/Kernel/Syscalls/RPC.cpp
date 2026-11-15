@@ -354,7 +354,18 @@ namespace ps2_syscalls
         if (s_rpcLog)
         {
             std::cerr << "[rpc] client=0x" << std::hex << clientPtr << " num=0x" << rpcNum << " mode=" << mode
-                      << " ra=0x" << getRegU32(ctx, 31) << " send=";
+                      << " ra=0x" << getRegU32(ctx, 31);
+            // Callers usually sit behind a small wrapper; its saved $ra (if any) names the real caller.
+            for (uint32_t slot : {0x28u, 0x18u, 0x10u})
+            {
+                uint32_t saved = 0u;
+                if (readStackU32(rdram, stackPointer, slot, saved) && saved >= 0x100000u && saved < 0x2000000u)
+                {
+                    std::cerr << " caller=0x" << saved;
+                    break;
+                }
+            }
+            std::cerr << " send=";
             const uint8_t *bytes = getConstMemPtr(rdram, sendBuf);
             for (uint32_t i = 0; bytes && i < 16u; ++i)
                 std::cerr << static_cast<uint32_t>(bytes[i]) << (i % 4u == 3u ? " " : ".");
