@@ -282,6 +282,13 @@ namespace
         return (index & ~0x18u) | ((index & 0x08u) << 1u) | ((index & 0x10u) >> 1u);
     }
 
+    // Inline floor to int; std::floor is an out-of-line CRT call on MSVC and this runs per textured pixel.
+    int floorToInt(float x)
+    {
+        const int i = static_cast<int>(x);
+        return (static_cast<float>(i) > x) ? i - 1 : i;
+    }
+
     bool isFourBitIndexedPsm(uint8_t psm)
     {
         return psm == GS_PSM_T4 || psm == GS_PSM_T4HL || psm == GS_PSM_T4HH;
@@ -296,7 +303,8 @@ namespace
     {
         const float top = static_cast<float>(c00) + (static_cast<float>(c10) - static_cast<float>(c00)) * fx;
         const float bottom = static_cast<float>(c01) + (static_cast<float>(c11) - static_cast<float>(c01)) * fx;
-        return clampU8(static_cast<int>(std::lround(top + (bottom - top) * fy)));
+        // Inputs are 0..255 with weights in [0,1], so +0.5 and truncation equals lround (an out-of-line CRT call).
+        return clampU8(static_cast<int>(top + (bottom - top) * fy + 0.5f));
     }
 }
 
@@ -1120,8 +1128,8 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
 
     const float sampleU = texUf - 0.5f;
     const float sampleV = texVf - 0.5f;
-    const int u0 = static_cast<int>(std::floor(sampleU));
-    const int v0 = static_cast<int>(std::floor(sampleV));
+    const int u0 = floorToInt(sampleU);
+    const int v0 = floorToInt(sampleV);
     const int u1 = u0 + 1;
     const int v1 = v0 + 1;
     const float fx = sampleU - static_cast<float>(u0);

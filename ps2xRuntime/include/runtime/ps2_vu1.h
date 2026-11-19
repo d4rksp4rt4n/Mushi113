@@ -2,6 +2,7 @@
 #define PS2_VU1_H
 
 #include <array>
+#include <cstring>
 #include <cstdint>
 
 class GS;
@@ -180,7 +181,6 @@ private:
     struct XgkickPipeline
     {
         static constexpr uint32_t kBufferSize = 0x10000u;
-        std::array<uint8_t, kBufferSize> packet{};
         uint32_t sourceAddress = 0;
         uint32_t totalBytes = 0;
         uint32_t copiedBytes = 0;
@@ -217,6 +217,9 @@ private:
     std::array<PendingViWrite, kMaxPendingViWrites> m_viWritePipeline{};
     std::array<PendingAccWrite, kMaxPendingAccWrites> m_accWritePipeline{};
     XgkickPipeline m_xgkick{};
+    // Kept outside XgkickPipeline so resetting the pipeline (every XGKICK/MSCAL) does not clear 64 KB;
+    // only bytes [0, copiedBytes) are read, and they are written first.
+    std::array<uint8_t, XgkickPipeline::kBufferSize> m_xgkickPacket{};
     std::array<std::array<uint64_t, 4>, 32> m_vfReady{};
     std::array<uint64_t, 16> m_viReady{};
     std::array<uint64_t, 4> m_accReady{};
@@ -227,6 +230,7 @@ private:
     uint64_t m_cycle = 0;
     uint64_t m_nextWriteSequence = 0;
     uint64_t m_efuResourceReady = 0;
+    uint64_t m_nextCommitCycle = 0; // earliest readyCycle of any queued entry (commit fast path)
     uint32_t m_workingClip = 0;
     uint32_t m_currentUpperInstruction = 0;
     int32_t m_viBranchBackupValue = 0;
@@ -287,7 +291,19 @@ private:
     void markPairWrites(const DecodedInstructionPair &decoded);
     bool pipelinesPending() const;
 
-    float normalizeOperand(float value) const;
+    // Hot (every FMAC operand): defined inline. Denormals read as signed zero, exponent 255 as +-max.
+    float normalizeOperand(float value) const
+    {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        const uint32_t exponent = bits & 0x7F800000u;
+        if (exponent == 0u)
+            bits &= 0x80000000u;
+        else if (exponent == 0x7F800000u)
+            bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
     float normalizeResult(float value, uint32_t &laneFlags) const;
     uint32_t microAddressMask() const;
     int32_t readBranchVi(uint8_t reg) const;
