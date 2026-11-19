@@ -245,6 +245,9 @@ namespace ps2_stubs
 
         CdReadArgs selected{a0, a1, a2, "a0/a1/a2"};
         bool ok = tryRead(selected);
+        static const bool s_cdLog = std::getenv("PS2X_CD_LOG") != nullptr;
+        if (s_cdLog)
+            std::fprintf(stderr, "[cd:read] lbn=%u n=%u buf=0x%x ok=%d ra=0x%x\n", a0, a1, a2, ok ? 1 : 0, getRegU32(ctx, 31));
 
         if (!ok)
         {

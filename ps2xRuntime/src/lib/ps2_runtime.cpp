@@ -2430,6 +2430,38 @@ void PS2Runtime::run()
             std::cerr << "[tick] host=" << sampleTick << " vsync=" << m_eeScheduler->currentVSyncTick() << std::hex
                       << " pc=0x" << m_debugPc.load(std::memory_order_relaxed)
                       << " ra=0x" << m_debugRa.load(std::memory_order_relaxed) << std::dec << std::endl;
+            // PS2X_WATCH=<hexaddr>,<count>: also print <count> guest words (hex) at that address.
+            static const char *s_watch = std::getenv("PS2X_WATCH");
+            if (s_watch)
+            {
+                char *end = nullptr;
+                const uint32_t addr = static_cast<uint32_t>(std::strtoul(s_watch, &end, 16)) & PS2_RAM_MASK & ~3u;
+                const uint32_t count = (end && *end == ',') ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)) : 4u;
+                std::fprintf(stderr, "[watch]");
+                for (uint32_t i = 0; i < count && addr + i * 4u + 4u <= PS2_RAM_SIZE; ++i)
+                {
+                    uint32_t w;
+                    std::memcpy(&w, m_memory.getRDRAM() + addr + i * 4u, 4);
+                    std::fprintf(stderr, " %08x", w);
+                }
+                std::fprintf(stderr, "\n");
+            }
+            // PS2X_DUMP_VU=<dir>: also save VU1 data memory and the scratchpad (16 KB each) per sample.
+            static const char *s_dumpVu = std::getenv("PS2X_DUMP_VU");
+            if (s_dumpVu)
+            {
+                const std::pair<const char *, const uint8_t *> parts[] = {{"vu1", m_memory.getVU1Data()}, {"spr", m_memory.getScratchpad()}};
+                for (const auto &[name, data] : parts)
+                {
+                    char path[512];
+                    std::snprintf(path, sizeof(path), "%s/t%06llu_%s.bin", s_dumpVu, static_cast<unsigned long long>(sampleTick), name);
+                    if (FILE *fp = std::fopen(path, "wb"))
+                    {
+                        std::fwrite(data, 1, 16 * 1024, fp);
+                        std::fclose(fp);
+                    }
+                }
+            }
         }
         PS2_IF_AGRESSIVE_LOGS({
             tick++;
