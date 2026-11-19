@@ -132,6 +132,16 @@ void register_ps2_float_semantics_tests()
             t.Equals(bitsOf(FPU_SQRT_S(twoPow128)), 0x5F800000u, "sqrt(2^128) should be 2^64");
         });
 
+        tc.Run("FPU compares order exponent-255 values and treat denormals as zero", [](TestCase &t)
+        {
+            const float maxf = floatOf(kPlusMax);
+            t.IsTrue(FPU_C_LT_S(1.0f, maxf), "1 < 0x7FFFFFFF");
+            t.IsTrue(FPU_C_LT_S(floatOf(kMinusMax), -1.0f), "-max < -1");
+            t.IsTrue(FPU_C_LE_S(maxf, maxf) && FPU_C_EQ_S(maxf, maxf), "max == max");
+            t.IsTrue(FPU_C_EQ_S(floatOf(0x00000001u), -0.0f), "denormal == -0");
+            t.IsTrue(!FPU_C_LT_S(floatOf(0x80000001u), 0.0f), "negative denormal is not < 0");
+        });
+
         tc.Run("FPU results saturate at 0x7FFFFFFF and flush below 2^-126", [](TestCase &t)
         {
             const float maxf = floatOf(kPlusMax);
