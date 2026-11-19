@@ -1,5 +1,7 @@
 #include "ps2_runtime.h"
 #include "games_database.h"
+#include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_threaded_backend.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
 #include "ps2_debug_panel.h"
 #endif
@@ -14,6 +16,8 @@
 #include <exception>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -214,6 +218,10 @@ int main(int argc, char *argv[])
             },
             &debugPanel);
 #endif
+        // Rasterize on a worker thread so GS drawing overlaps EE/VU work. PS2X_GS_THREAD=0 keeps it inline.
+        if (const char *gsThread = std::getenv("PS2X_GS_THREAD"); !gsThread || std::strcmp(gsThread, "0") != 0)
+            runtime.gs().setRasterBackend(std::make_unique<GSThreadedBackend>(std::make_unique<GSCpuBackend>()));
+
         if (!runtime.initialize(windowTitle.c_str()))
         {
             std::cerr << "Failed to initialize PS2 runtime" << std::endl;

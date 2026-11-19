@@ -4,6 +4,8 @@
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_threaded_backend.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
@@ -1809,6 +1811,31 @@ void register_ps2_gs_tests()
             gs.WriteVram(0x3Fu, 0u, 1u, 0u, 0u, 0x0005180Bu);
             t.Equals(static_cast<uint32_t>(vram[0]), 0xA5u,
                      "reserved PSM writes should leave VRAM unchanged");
+        });
+
+        tc.Run("threaded GS backend makes queued uploads visible to readbacks", [](TestCase &t)
+        {
+            std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+            GSThreadedBackend backend(std::make_unique<GSCpuBackend>());
+            backend.Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+
+            GSTransferCommand command{};
+            command.bitbltbuf.dbp = 64u;
+            command.bitbltbuf.dbw = 1u;
+            command.bitbltbuf.dpsm = GS_PSM_CT32;
+            command.trxreg.rrw = 4u;
+            command.trxreg.rrh = 1u;
+            command.direction = 0u; // host -> local
+            const uint32_t pixels[4] = {0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u};
+            for (int round = 0; round < 200; ++round) // many queued commands before each readback
+            {
+                backend.BeginTransfer(command);
+                backend.UploadImage(reinterpret_cast<const uint8_t *>(pixels), sizeof(pixels));
+            }
+            t.Equals(backend.ReadVram(GS_PSM_CT32, 64u, 1u, 2u, 0u), pixels[2], "readback waits for queued uploads");
+
+            backend.WriteVram(GS_PSM_CT32, 64u, 1u, 3u, 0u, 0x01020304u);
+            t.Equals(backend.ReadVram(GS_PSM_CT32, 64u, 1u, 3u, 0u), 0x01020304u, "direct writes stay ordered");
         });
 
         tc.Run("PSMT4 address mapping matches GS manual layout", [](TestCase &t)
