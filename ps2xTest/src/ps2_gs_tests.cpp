@@ -1181,6 +1181,47 @@ void register_ps2_gs_tests()
                       "non-copy primitives that touch the display target should invalidate the preferred presentation source");
         });
 
+        tc.Run("queued presentation shows the drawing before it and not after it", [](TestCase &t)
+        {
+            std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+            GSRegisters regs{};
+            regs.pmode = 1ull;
+            regs.dispfb1 = (10ull << 9);
+            regs.display1 = (639ull << 32) | (447ull << 44);
+            GS gs;
+            gs.init(vram.data(), static_cast<uint32_t>(vram.size()), &regs);
+            gs.setRasterBackend(std::make_unique<GSThreadedBackend>(std::make_unique<GSBandedCpuBackend>(4u)));
+            t.Equals(gs.hostPresentationSerial(), static_cast<uint64_t>(0u), "nothing is latched at first");
+
+            gs.writeRegister(GS_REG_FRAME_1, 10ull << 16);
+            gs.writeRegister(GS_REG_ZBUF_1, 1ull << 32);
+            gs.writeRegister(GS_REG_SCISSOR_1, (639ull << 16) | (447ull << 48));
+            gs.writeRegister(GS_REG_TEST_1, 0x30000ull);
+            gs.writeRegister(GS_REG_PRIM, GS_PRIM_SPRITE);
+            const auto fill = [&](uint32_t color)
+            {
+                gs.writeRegister(GS_REG_RGBAQ, color);
+                gs.writeRegister(GS_REG_XYZ2, 0u);
+                gs.writeRegister(GS_REG_XYZ2, (640ull << 4) | (448ull << 20));
+            };
+            for (uint32_t frame = 1; frame <= 20u; ++frame)
+            {
+                fill(0x80000000u | frame);
+                gs.queueHostPresentationFrame(gs.readDisplayRegisters());
+                fill(0x80FFFFFFu); // the game starts on its next frame at once
+                while (gs.hostPresentationSerial() != frame) // the picture arrives without anyone draining the queue
+                    std::this_thread::yield();
+                std::vector<uint8_t> picture;
+                uint32_t width = 0u;
+                uint32_t height = 0u;
+                t.IsTrue(gs.copyLatchedHostPresentationFrame(picture, width, height), "the picture should be readable");
+                bool uniform = width == 640u && height == 448u;
+                for (size_t i = 0; uniform && i < picture.size(); i += 4u)
+                    uniform = picture[i] == frame && picture[i + 1u] == 0u;
+                t.IsTrue(uniform, "the whole picture should be the frame that was queued before it");
+            }
+        });
+
         tc.Run("latched host presentation frame stays stable until the next latch", [](TestCase &t)
         {
             std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);

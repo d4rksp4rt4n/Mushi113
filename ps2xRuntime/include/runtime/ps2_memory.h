@@ -329,7 +329,8 @@ public:
         m_vif1Worker = worker;
         m_canDeferVif1 = std::move(canDefer);
     }
-    Vif1Worker *vif1Worker() const { return m_vif1Worker; }
+    // Called before anything the EE starts can draw: the picture on screen must be taken first.
+    void setBeforeDrawing(std::function<void()> cb) { m_beforeDrawing = std::move(cb); }
     // Call before using anything VIF1, VU1 or the GIF may change: their registers, VU1 memory, GS state, CSR.
     void syncVif1() const
     {
@@ -422,6 +423,7 @@ public:
     uint8_t *m_vu1Code = nullptr;
     uint8_t *m_vu1Data = nullptr;
     bool m_path3Masked = false;
+    std::atomic<bool> m_path3MaskUsed{false}; // a MSKPATH3 VIFcode has been executed
     uint32_t m_vif1PendingPath2ImageQwc = 0u;
     bool m_vif1PendingPath2DirectHl = false;
     std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
@@ -440,6 +442,7 @@ public:
     void syncGsStatus(uint32_t gsRegister) const;
     Vif1Worker *m_vif1Worker = nullptr;
     std::function<bool()> m_canDeferVif1;
+    std::function<void()> m_beforeDrawing;
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
 

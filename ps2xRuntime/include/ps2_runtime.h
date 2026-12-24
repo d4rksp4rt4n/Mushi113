@@ -443,8 +443,9 @@ public:
     // The game believes a transfer is over once it is queued, so the worker may be at most a frame behind: it must
     // finish what was queued before the previous vertical blank.
     void onVBlankStart();
-    // Latches the picture on screen once the transfers queued before now have drawn it.
-    void latchPresentationFrame();
+    // Takes the picture on screen, in order with the queued transfers: after those that draw it and before any that
+    // reuse its buffer. Happens when the game has flipped and starts to draw again, and otherwise once per frame.
+    void queuePresentation();
     [[nodiscard]] const GS &unsyncedGs() const { return m_gs; }
     inline const PS2Memory &memory() const { return m_memory; }
 
@@ -518,6 +519,8 @@ private:
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
     uint64_t m_vif1JobsAtLastVBlank = 0; // see onVBlankStart
+    GSPresentationRequest m_presentedDisplay{};
+    bool m_presentedSinceVBlank = false;
     std::unique_ptr<Vif1Worker> m_vif1Worker; // after everything its jobs use
     mutable std::mutex m_eeKernelStateMutex;
     std::unordered_map<int, std::vector<EeExitHandlerRegistration>> m_eeExitHandlers;

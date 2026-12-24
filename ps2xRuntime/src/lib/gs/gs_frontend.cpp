@@ -503,7 +503,7 @@ void GS::refreshDisplaySnapshot()
     snapshotVRAM();
 }
 
-GSPresentationRequest GS::buildPresentationRequestUnlocked() const
+GSPresentationRequest GS::readDisplayRegisters() const
 {
     GSPresentationRequest request{};
     if (!m_privRegs)
@@ -516,52 +516,28 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
     request.display2 = m_privRegs->display2;
     request.bgcolor = m_privRegs->bgcolor;
     request.vsyncTick = m_privRegs->vsyncTick.load(std::memory_order_acquire);
+    return request;
+}
+
+void GS::completeRequestUnlocked(GSPresentationRequest &request) const
+{
     request.contextFrames[0] = m_ctx[0].frame;
     request.contextFrames[1] = m_ctx[1].frame;
     request.preferredSource = m_preferredDisplaySourceFrame;
     request.preferredDestFbp = m_preferredDisplayDestFbp;
     request.hasPreferredSource = m_hasPreferredDisplaySource;
+}
+
+GSPresentationRequest GS::buildPresentationRequestUnlocked() const
+{
+    GSPresentationRequest request = readDisplayRegisters();
+    if (m_privRegs)
+        completeRequestUnlocked(request);
     return request;
 }
 
-void GS::latchHostPresentationFrame(const std::function<void()> &finishDrawing)
+void GS::storeHostPresentationFrame(PresentationFrame &&frame)
 {
-    GSPresentationRequest request{};
-    {
-        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-        if (!m_backend || !m_privRegs)
-        {
-            std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
-            m_hostPresentationFrame.clear();
-            m_hasHostPresentationFrame = false;
-            m_hostPresentationWidth = m_hostPresentationHeight = 0u;
-            return;
-        }
-        request = buildPresentationRequestUnlocked();
-    }
-    if (finishDrawing)
-    {
-        finishDrawing();
-        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-        const GSPresentationRequest drawn = buildPresentationRequestUnlocked();
-        request.contextFrames[0] = drawn.contextFrames[0];
-        request.contextFrames[1] = drawn.contextFrames[1];
-        request.preferredSource = drawn.preferredSource;
-        request.preferredDestFbp = drawn.preferredDestFbp;
-        request.hasPreferredSource = drawn.hasPreferredSource;
-    }
-
-    PresentationFrame frame{};
-    {
-        std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
-        if (m_backend)
-        {
-            m_backend->Flush();
-            m_backend->Sync(GSSyncReason::Presentation);
-            frame = m_backend->Present(request);
-        }
-    }
-
     const bool hasFrame = static_cast<bool>(frame);
     const uint32_t displayFbp = frame.displayFbp;
     const uint32_t sourceFbp = frame.sourceFbp;
@@ -577,13 +553,57 @@ void GS::latchHostPresentationFrame(const std::function<void()> &finishDrawing)
         m_hostPresentationSourceFbp = sourceFbp;
         m_hostPresentationUsedPreferred = usedPreferred;
         m_hasHostPresentationFrame = hasFrame;
+        m_hostPresentationSerial.fetch_add(1u, std::memory_order_release);
     }
 
-    if (hasFrame)
+    // The owner of the state may be waiting for this very thread to make room in the GS queue, so do not wait
+    // for it: missing an entry in the debug history is harmless.
+    if (std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::try_to_lock); hasFrame && lock.owns_lock())
+        recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
+}
+
+void GS::queueHostPresentationFrame(const GSPresentationRequest &display)
+{
+    GSPresentationRequest request = display;
     {
         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-        recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
+        if (!m_privRegs)
+            return;
+        completeRequestUnlocked(request);
     }
+    std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
+    if (m_backend)
+        m_backend->PresentAsync(request, [this](PresentationFrame &&frame)
+                                { storeHostPresentationFrame(std::move(frame)); });
+}
+
+void GS::latchHostPresentationFrame()
+{
+    GSPresentationRequest request{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+        if (!m_backend || !m_privRegs)
+        {
+            std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+            m_hostPresentationFrame.clear();
+            m_hasHostPresentationFrame = false;
+            m_hostPresentationWidth = m_hostPresentationHeight = 0u;
+            return;
+        }
+        request = buildPresentationRequestUnlocked();
+    }
+
+    PresentationFrame frame{};
+    {
+        std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
+        if (m_backend)
+        {
+            m_backend->Flush();
+            m_backend->Sync(GSSyncReason::Presentation);
+            frame = m_backend->Present(request);
+        }
+    }
+    storeHostPresentationFrame(std::move(frame));
 }
 
 bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,

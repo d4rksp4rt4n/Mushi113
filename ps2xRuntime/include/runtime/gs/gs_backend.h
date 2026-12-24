@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include "runtime/gs/gs_types.h"
 
 #include <cstdint>
@@ -23,6 +24,13 @@ public:
     virtual void TextureFlush() = 0;
     virtual void Sync(GSSyncReason reason) = 0;
     virtual PresentationFrame Present(const GSPresentationRequest &request) = 0;
+    // Presents what has been submitted so far and hands the picture to done, possibly later and on another thread.
+    virtual void PresentAsync(const GSPresentationRequest &request, std::function<void(PresentationFrame &&)> done)
+    {
+        Flush();
+        Sync(GSSyncReason::Presentation);
+        done(Present(request));
+    }
 
     virtual bool ClearFramebuffer(const GSContext &context, uint32_t rgba) = 0;
     virtual uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) = 0;

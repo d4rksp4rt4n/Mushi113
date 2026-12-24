@@ -1,7 +1,7 @@
 #ifndef PS2_GS_FRONTEND_H
 #define PS2_GS_FRONTEND_H
 
-#include <functional>
+#include <atomic>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -130,8 +130,13 @@ public:
     bool isDebugHistoryPaused() const;
     void setDebugHistoryPaused(bool paused);
     bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
-    // finishDrawing, if given, runs after the display registers are read: it waits for what they show.
-    void latchHostPresentationFrame(const std::function<void()> &finishDrawing = {});
+    void latchHostPresentationFrame();
+    // The display half of a presentation request, as the privileged registers are now.
+    GSPresentationRequest readDisplayRegisters() const;
+    // Latches the picture those registers show, in order with the drawing submitted before and after this call.
+    void queueHostPresentationFrame(const GSPresentationRequest &display);
+    // Changes whenever a new picture has been latched; 0 before the first.
+    uint64_t hostPresentationSerial() const { return m_hostPresentationSerial.load(std::memory_order_acquire); }
     bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                           uint32_t &outWidth,
                                           uint32_t &outHeight,
@@ -231,6 +236,9 @@ private:
     uint32_t m_hostPresentationSourceFbp = 0;
     bool m_hostPresentationUsedPreferred = false;
     bool m_hasHostPresentationFrame = false;
+    std::atomic<uint64_t> m_hostPresentationSerial{0};
+    void completeRequestUnlocked(GSPresentationRequest &request) const;
+    void storeHostPresentationFrame(PresentationFrame &&frame);
     uint64_t m_nativeImageUploadCount = 0;
     uint64_t m_nativePackedGIFPacketCount = 0;
 

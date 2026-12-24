@@ -29,9 +29,11 @@ void GSThreadedBackend::push(Command &&command)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_progress.wait(lock, [this]() { return m_queue.size() < kMaxQueuedCommands; });
+    const bool urgent = std::holds_alternative<PresentCmd>(command);
     m_queue.push_back(std::move(command));
     ++m_pushed;
-    const bool batchReady = m_queue.size() == kMinBatchCommands;
+    const bool batchReady = m_queue.size() == kMinBatchCommands || urgent;
+    m_urgent = m_urgent || urgent;
     lock.unlock();
     if (batchReady)
         m_workAvailable.notify_one();
@@ -56,10 +58,11 @@ void GSThreadedBackend::workerLoop()
     {
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_workAvailable.wait(lock, [this]() { return m_stop || m_queue.size() >= kMinBatchCommands || (m_drainers != 0u && !m_queue.empty()); });
+            m_workAvailable.wait(lock, [this]() { return m_stop || m_urgent || m_queue.size() >= kMinBatchCommands || (m_drainers != 0u && !m_queue.empty()); });
             if (m_queue.empty())
                 return; // stopping with nothing left
             batch.swap(m_queue);
+            m_urgent = false;
         }
         const uint64_t count = batch.size();
         for (Command &command : batch)
@@ -90,6 +93,8 @@ void GSThreadedBackend::execute(Command &command)
             m_inner->Flush();
         else if (std::holds_alternative<TextureFlushCmd>(command))
             m_inner->TextureFlush();
+        else if (auto *present = std::get_if<PresentCmd>(&command))
+            m_inner->PresentAsync(present->request, present->done);
         else if (auto *sync = std::get_if<SyncCmd>(&command))
             m_inner->Sync(sync->reason);
     }
@@ -139,6 +144,11 @@ void GSThreadedBackend::Sync(GSSyncReason reason)
     }
     drain();
     m_inner->Sync(reason);
+}
+
+void GSThreadedBackend::PresentAsync(const GSPresentationRequest &request, std::function<void(PresentationFrame &&)> done)
+{
+    push(PresentCmd{request, std::move(done)});
 }
 
 PresentationFrame GSThreadedBackend::Present(const GSPresentationRequest &request)

@@ -31,6 +31,7 @@ public:
     void TextureFlush() override;
     void Sync(GSSyncReason reason) override;
     PresentationFrame Present(const GSPresentationRequest &request) override;
+    void PresentAsync(const GSPresentationRequest &request, std::function<void(PresentationFrame &&)> done) override;
 
     bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
     uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;
@@ -56,7 +57,12 @@ private:
     {
         GSSyncReason reason;
     };
-    using Command = std::variant<GSPrimitiveBatch, ClutCmd, GSTransferCommand, std::vector<uint8_t>, FlushCmd, TextureFlushCmd, SyncCmd>;
+    struct PresentCmd
+    {
+        GSPresentationRequest request;
+        std::function<void(PresentationFrame &&)> done;
+    };
+    using Command = std::variant<GSPrimitiveBatch, ClutCmd, GSTransferCommand, std::vector<uint8_t>, FlushCmd, TextureFlushCmd, SyncCmd, PresentCmd>;
 
     void push(Command &&command);
     void drain() const; // wait until everything queued so far has executed
@@ -71,6 +77,7 @@ private:
     uint64_t m_pushed = 0;   // commands ever queued
     uint64_t m_executed = 0; // commands ever executed
     mutable uint32_t m_drainers = 0; // threads waiting in drain(); the worker then takes any batch size
+    bool m_urgent = false; // something queued should not wait for a full batch
     bool m_stop = false;
     std::thread m_worker;
 };

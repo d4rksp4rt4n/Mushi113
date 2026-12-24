@@ -378,8 +378,7 @@ static std::atomic<uint64_t> s_vu1RunCount{0}; // VU1 program starts, for PS2X_T
 
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
-    static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-    static bool s_hasLatchedInitialFrame = false;
+    static uint64_t s_lastSerial = std::numeric_limits<uint64_t>::max();
     static uint32_t s_lastDisplayFbp = std::numeric_limits<uint32_t>::max();
     static uint32_t s_lastSourceFbp = std::numeric_limits<uint32_t>::max();
     static bool s_lastPreferred = false;
@@ -389,15 +388,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     static std::vector<uint8_t> s_scratch;
     static std::vector<uint8_t> s_uploadBuffer(DEFAULT_FB_SIZE, 0u);
 
-    const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
-    const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
-    if (needsLatch)
-    {
-        rt->latchPresentationFrame();
-        s_lastPresentationTick = currentTick;
-        s_hasLatchedInitialFrame = true;
-    }
-    else if (s_hasUploadedFrame)
+    const uint64_t serial = rt->unsyncedGs().hostPresentationSerial();
+    const bool isNew = serial != s_lastSerial;
+    s_lastSerial = serial;
+    if (!isNew && s_hasUploadedFrame)
     {
         outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
         outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
@@ -417,7 +411,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                    &sourceFbp,
                                                    &usedPreferredDisplaySource))
     {
-        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, MAGENTA);
+        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, serial == 0u ? BLACK : MAGENTA);
         UpdateTexture(tex, blank.data);
         UnloadImage(blank);
         outWidth = FB_WIDTH;
@@ -438,7 +432,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
             height != s_lastHeight)
         {
             std::cout << "[frame:upload] idx=" << s_uploadDebugCount
-                      << " tick=" << currentTick
+                      << " serial=" << serial
                       << " displayFbp=" << displayFbp
                       << " sourceFbp=" << sourceFbp
                       << " size=" << width << "x" << height
@@ -453,10 +447,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     s_lastWidth = width;
     s_lastHeight = height;
 
-    // Debug: PS2X_DUMP_FRAMES=<dir> writes every 30th presented frame as <dir>/fNNNNN.ppm.
+    // Debug: PS2X_DUMP_FRAMES=<dir> writes every 30th (or PS2X_DUMP_EVERY-th) presented frame as <dir>/fNNNNN.ppm.
     static const char *s_dumpDir = std::getenv("PS2X_DUMP_FRAMES");
+    static const uint32_t s_dumpEvery = std::max(1, std::atoi(std::getenv("PS2X_DUMP_EVERY") ? std::getenv("PS2X_DUMP_EVERY") : "30"));
     static uint32_t s_dumpCounter = 0u;
-    if (s_dumpDir && *s_dumpDir && !s_scratch.empty() && width && height && (s_dumpCounter++ % 30u) == 0u)
+    if (s_dumpDir && *s_dumpDir && !s_scratch.empty() && width && height && (s_dumpCounter++ % s_dumpEvery) == 0u)
     {
         char name[64];
         std::snprintf(name, sizeof(name), "/f%05u.ppm", s_dumpCounter - 1u);
@@ -687,18 +682,27 @@ void PS2Runtime::startVif1Worker()
                                return true; });
 }
 
+void PS2Runtime::queuePresentation()
+{
+    m_presentedDisplay = m_gs.readDisplayRegisters();
+    m_presentedSinceVBlank = true;
+    const auto present = [this, display = m_presentedDisplay]()
+    { m_gs.queueHostPresentationFrame(display); };
+    if (m_vif1Worker)
+        m_vif1Worker->push(present);
+    else
+        present();
+}
+
 void PS2Runtime::onVBlankStart()
 {
+    if (!m_presentedSinceVBlank)
+        queuePresentation();
+    m_presentedSinceVBlank = false;
     if (!m_vif1Worker)
         return;
     m_vif1Worker->waitFor(m_vif1JobsAtLastVBlank);
     m_vif1JobsAtLastVBlank = m_vif1Worker->pushed();
-}
-
-void PS2Runtime::latchPresentationFrame()
-{
-    m_gs.latchHostPresentationFrame([this]()
-                                    { m_memory.syncVif1(); });
 }
 
 bool PS2Runtime::syncCoreSubsystems()
@@ -719,6 +723,14 @@ bool PS2Runtime::syncCoreSubsystems()
     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                     { m_gs.processGIFPacket(data, size); });
     m_memory.setGifArbiter(&m_gifArbiter);
+    m_memory.setBeforeDrawing([this]()
+                              {
+                                  const GSPresentationRequest now = m_gs.readDisplayRegisters();
+                                  const GSPresentationRequest &shown = m_presentedDisplay;
+                                  if (now.pmode != shown.pmode || now.smode2 != shown.smode2 ||
+                                      now.dispfb1 != shown.dispfb1 || now.display1 != shown.display1 ||
+                                      now.dispfb2 != shown.dispfb2 || now.display2 != shown.display2)
+                                      queuePresentation(); });
     // The D and T stop bits only matter if FBRST enables them, and then VU1 is not deferred (see startVif1Worker).
     auto runVu1 = [this](auto &&run)
     {

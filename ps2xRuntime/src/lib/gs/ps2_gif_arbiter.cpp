@@ -33,6 +33,18 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
     m_queue.push_back(std::move(pkt));
 }
 
+void GifArbiter::submitAndDrain(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl)
+{
+    if (m_queue.empty())
+    {
+        if (data && sizeBytes >= 16u && m_processFn)
+            m_processFn(data, sizeBytes);
+        return;
+    }
+    submit(pathId, data, sizeBytes, path2DirectHl);
+    drain();
+}
+
 void GifArbiter::drain()
 {
     if (!m_processFn)

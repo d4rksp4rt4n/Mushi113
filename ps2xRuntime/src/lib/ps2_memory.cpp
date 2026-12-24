@@ -1748,6 +1748,8 @@ void PS2Memory::processPendingTransfers()
     const bool hadVif1 = !m_pendingVif1Transfers.empty();
     if (hadGif || hadVif1 || (m_gifArbiter && !m_vif1Worker))
     {
+        if (m_beforeDrawing && (hadGif || hadVif1))
+            m_beforeDrawing();
         std::vector<std::vector<uint8_t>> gifData;
         for (auto &transfer : m_pendingGifTransfers)
             gifData.push_back(takeTransferBytes(transfer));
@@ -1880,13 +1882,12 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
         flushMaskedPath3Packets(false);
     }
 
-    if (m_gifArbiter)
+    if (m_gifArbiter && drainImmediately)
+        m_gifArbiter->submitAndDrain(pathId, data, sizeBytes, path2DirectHl);
+    else if (m_gifArbiter)
         m_gifArbiter->submit(pathId, data, sizeBytes, path2DirectHl);
     else if (m_gifPacketCallback)
         m_gifPacketCallback(data, sizeBytes);
-
-    if (m_gifArbiter && drainImmediately)
-        m_gifArbiter->drain();
 }
 
 void PS2Memory::processGIFPacket(uint32_t srcPhysAddr, uint32_t qwCount)
@@ -1929,6 +1930,8 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
     static constexpr uint32_t D_STAT = 0x1000E010u;
     static constexpr uint32_t D_CTRL = 0x1000E000u;
 
+    if (m_beforeDrawing)
+        m_beforeDrawing();
     syncVif1(); // this draws at once, so everything queued must be done
     if (!m_rdram || !m_gsVRAM || m_path3Masked)
         return false;
@@ -2122,6 +2125,8 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
     static constexpr uint32_t D_STAT = 0x1000E010u;
     static constexpr uint32_t D_CTRL = 0x1000E000u;
 
+    if (m_beforeDrawing)
+        m_beforeDrawing();
     syncVif1(); // this draws at once, so everything queued must be done
     if (!m_rdram || !m_gsVRAM || m_path3Masked)
         return false;
@@ -2266,7 +2271,11 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
 
     if (address == 0x10003020u) // GIF_STAT
     {
-        syncVif1(); // MSKPATH3
+        // Games poll this every frame to see whether the GIF is idle, which must not cost them the overlap with
+        // VU1. Only M3P depends on queued transfers, so nothing waits until the first MSKPATH3 has been executed.
+        const bool maskUsed = m_path3MaskUsed.load(std::memory_order_relaxed);
+        if (maskUsed)
+            syncVif1();
         uint32_t stat = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
         const uint32_t mode = m_ioRegisters.count(0x10003010u) ? m_ioRegisters[0x10003010u] : 0u;
         const uint32_t ctrl = m_ioRegisters.count(0x10003000u) ? m_ioRegisters[0x10003000u] : 0u;
@@ -2275,7 +2284,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
         // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
         stat = (stat & ~0xFu) |
                (mode & 0x1u) |
-               (m_path3Masked ? 0x2u : 0u) |
+               (maskUsed && m_path3Masked ? 0x2u : 0u) |
                (mode & 0x4u) |
                (ctrl & 0x8u);
         return stat;
