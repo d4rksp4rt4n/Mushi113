@@ -1144,6 +1144,34 @@ void register_ps2_memory_tests()
             t.IsTrue(contentOk, "scratchpad alias chain payload should match scratchpad bytes");
         });
 
+        tc.Run("VIF1 DMA chains longer than 4096 tags are followed to the end tag", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            constexpr uint32_t kVif1Ch = 0x10009000u;
+            constexpr uint32_t kChain = 0x00100000u;
+            constexpr uint32_t kTags = 20000u;
+            uint8_t *rdram = mem.getRDRAM();
+
+            uint32_t tag = kChain;
+            for (uint32_t i = 0; i < kTags; ++i, tag += 16u)
+                writeDmaTag(rdram, tag, makeDmaTag(0u, 1u, 0u, false)); // CNT without payload
+            writeDmaTag(rdram, tag, makeDmaTag(2u, 7u, 0u, false));     // END with 2 qw
+            const uint32_t payload[8] = {0x01000101u,             // STCYCL 1/1
+                                         0x6C010000u,             // UNPACK V4-32, 1 vector to address 0
+                                         0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u, 0u, 0u};
+            std::memcpy(rdram + tag + 16u, payload, sizeof(payload));
+
+            t.IsTrue(mem.writeIORegister(kVif1Ch + 0x30u, kChain), "write VIF1 TADR should succeed");
+            t.IsTrue(mem.writeIORegister(kVif1Ch + 0x00u, 0x105u), "start VIF1 chain should succeed");
+            mem.processPendingTransfers();
+
+            uint32_t words[4]{};
+            std::memcpy(words, mem.getVU1Data(), sizeof(words));
+            t.Equals(words[0], 0x11111111u, "data behind the last tag should reach VU1 memory");
+            t.Equals(words[3], 0x44444444u, "the whole vector should arrive");
+        });
+
         tc.Run("native GIF image upload recognizes canonical load-image chain", [](TestCase &t)
         {
             PS2Memory mem;

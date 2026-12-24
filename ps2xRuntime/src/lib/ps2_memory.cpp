@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <iostream>
 
 namespace
 {
@@ -1344,7 +1345,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     uint32_t asr1 = m_ioRegisters[channelBase + 0x50];
                     uint32_t asp = (chcr >> 4) & 0x3u;
                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
-                    const int kMaxChainTags = 4096;
+                    // Only a guard against a chain that never ends: real display lists reach tens of
+                    // thousands of tags (Tairyou Jigoku builds a whole frame, characters last, as one list).
+                    constexpr int kMaxChainTags = 1 << 20;
                     std::vector<uint8_t> chainBuf;
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
@@ -1519,6 +1522,11 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                             endChain = true;
                         if (endChain)
                             break;
+                    }
+                    if (tagsProcessed >= kMaxChainTags)
+                    {
+                        std::cerr << "[dma] chain on channel 0x" << std::hex << channelBase << std::dec
+                                  << " stopped after " << tagsProcessed << " tags without an end tag" << std::endl;
                     }
 
                     m_ioRegisters[channelBase + 0x30] = tagAddr;
