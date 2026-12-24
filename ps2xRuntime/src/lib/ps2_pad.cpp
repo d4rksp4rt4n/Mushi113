@@ -154,6 +154,18 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         clearBit(held);
     }
 
+    // Without a real gamepad, directions also push the left stick fully: many games (Tairyou Jigoku among
+    // them) use the D-pad for menus but move the character with the stick only.
+    if (!useGamepad)
+    {
+        const bool left = (btns & PAD_LEFT) == 0u, right = (btns & PAD_RIGHT) == 0u;
+        const bool up = (btns & PAD_UP) == 0u, down = (btns & PAD_DOWN) == 0u;
+        if (left != right)
+            data[6] = left ? 0x00u : 0xFFu;
+        if (up != down)
+            data[7] = up ? 0x00u : 0xFFu;
+    }
+
     data[2] = static_cast<uint8_t>(btns & 0xFF);
     data[3] = static_cast<uint8_t>(btns >> 8);
     return true;
