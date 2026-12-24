@@ -44,7 +44,9 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
 
     uint16_t btns = 0xFFFFu;
     constexpr int kGamepad = 0;
-    const bool useGamepad = IsGamepadAvailable(kGamepad);
+    // Gamepads reach unfocused windows too, which would disturb scripted runs (PS2X_AUTOPAD, below).
+    static const bool s_scripted = std::getenv("PS2X_AUTOPAD") != nullptr;
+    const bool useGamepad = !s_scripted && IsGamepadAvailable(kGamepad);
     auto clearBit = [&btns](uint16_t mask)
     { btns &= ~mask; };
 

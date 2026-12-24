@@ -375,6 +375,7 @@ namespace
 }
 
 static std::atomic<uint64_t> s_vu1RunCount{0}; // VU1 program starts, for PS2X_TICK_LOG
+static std::atomic<uint64_t> s_flipCount{0};   // frames the game has shown, for PS2X_TICK_LOG
 
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
@@ -684,8 +685,11 @@ void PS2Runtime::startVif1Worker()
 
 void PS2Runtime::queuePresentation()
 {
+    const GSPresentationRequest shown = m_presentedDisplay;
     m_presentedDisplay = m_gs.readDisplayRegisters();
     m_presentedSinceVBlank = true;
+    if (shown.dispfb1 != m_presentedDisplay.dispfb1 || shown.dispfb2 != m_presentedDisplay.dispfb2)
+        s_flipCount.fetch_add(1u, std::memory_order_relaxed);
     const auto present = [this, display = m_presentedDisplay]()
     { m_gs.queueHostPresentationFrame(display); };
     if (m_vif1Worker)
@@ -2469,6 +2473,7 @@ void PS2Runtime::run()
         if (s_tickLog && (++sampleTick % 30u) == 0u)
         {
             std::cerr << "[tick] host=" << sampleTick << " vsync=" << m_eeScheduler->currentVSyncTick() << " vu1=" << s_vu1RunCount.load(std::memory_order_relaxed)
+                      << " flips=" << s_flipCount.load(std::memory_order_relaxed)
                       << " ms=" << static_cast<uint64_t>(GetTime() * 1000.0) << std::hex
                       << " pc=0x" << m_debugPc.load(std::memory_order_relaxed)
                       << " ra=0x" << m_debugRa.load(std::memory_order_relaxed) << std::dec << std::endl;
