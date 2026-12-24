@@ -106,14 +106,26 @@ private:
         bool reserved = false;
     };
 
-    using UpperHandler = void (*)(VU1Interpreter &, uint32_t);
+    using InstructionHandler = void (*)(VU1Interpreter &, uint32_t);
 
-    struct DecodedInstructionPair
+    // Ordered so that everything the issue loop reads for an ordinary pair is in the first cache line.
+    struct alignas(64) DecodedInstructionPair
     {
         uint32_t lower = 0;
         uint32_t upper = 0;
-        InstructionUsage lowerUsage{};
-        InstructionUsage upperUsage{};
+        InstructionHandler upperHandler = nullptr; // null for NOP
+        InstructionHandler lowerHandler = nullptr; // null when there is nothing to execute
+
+        // Derived at decode time so the issue loop does not have to walk the usages. Unused slots name register 0
+        // with no lanes, which never stalls: a fixed number of slots avoids hard to predict branches.
+        std::array<VfAccess, 4> interlockVf{};
+        std::array<VfAccess, 2> markVf{}; // lower, upper
+        std::array<uint8_t, 2> markVfLatency{};
+        std::array<uint8_t, 2> interlockVi{};
+        uint8_t markVi = 0;
+        uint8_t markViLatency = 0;
+        uint8_t branchBackupVi = 0; // VI whose old value a branch in the next pair still sees
+
         bool iBit = false;
         bool eBit = false;
         bool mBit = false;
@@ -121,17 +133,13 @@ private:
         bool tBit = false;
         uint8_t upperVfShadowReg = 0;
         uint8_t suppressedLowerVf = 0;
-
-        // Derived at decode time so the issue loop does not have to walk the usages.
-        UpperHandler upperHandler = nullptr; // null for NOP
-        std::array<VfAccess, 4> interlockVf{};
-        uint8_t interlockVfCount = 0;
-        uint16_t interlockVi = 0;
         bool hasLower = false;
         bool readsFlags = false;     // FSxx / FMxx / FCxx: queued flag results must be retired first
         bool usesSlowUnit = false;   // FDIV / EFU / XGKICK / WAITQ / WAITP
         bool hasControlBits = false; // E, D or T
         bool reserved = false;
+        InstructionUsage lowerUsage{};
+        InstructionUsage upperUsage{};
     };
 
     enum FlagWrite : uint32_t
@@ -257,9 +265,13 @@ private:
         entry.writes = writes;
         return &entry;
     }
-    static UpperHandler selectUpperHandler(uint32_t instr);
+    static InstructionHandler selectUpperHandler(uint32_t instr);
+    static InstructionHandler selectLowerHandler(uint32_t instr);
+    static void lowerGeneric(VU1Interpreter &vu, uint32_t instr);
+    template <int Op>
+    static void lowerSimple(VU1Interpreter &vu, uint32_t instr);
+    void branchTo(uint32_t instr);
     static void upperGeneric(VU1Interpreter &vu, uint32_t instr);
-    static void storeLanes(float *target, __m128 value, uint32_t dest);
     template <bool IsMax, int Source>
     static void upperMinMax(VU1Interpreter &vu, uint32_t instr);
     template <int FractionBits, bool ToFloat>
@@ -300,7 +312,6 @@ private:
     float normalizeResult(float value, uint32_t &laneFlags) const;
     uint32_t microAddressMask() const;
     int32_t readBranchVi(uint8_t reg) const;
-    void recordViWriteForBranch(uint8_t reg, int32_t oldValue);
     void reportReservedInstruction(bool upper, uint32_t instruction);
     float broadcast(const float *vf, uint8_t bc);
 };

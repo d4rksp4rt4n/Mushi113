@@ -69,6 +69,148 @@ namespace
 // ============================================================================
 // Lower instructions
 // ============================================================================
+namespace
+{
+    // The short instructions that make up most of real programs.
+    enum SimpleLower : int { Lq, Lqi, Sq, Sqi, Isw, Iaddiu, Isubiu, Iaddi, Iadd, Iand, Ior, Fsand, Ibeq, Ibne, Move, Mtir, Mfir };
+}
+
+void VU1Interpreter::lowerGeneric(VU1Interpreter &vu, uint32_t instr)
+{
+    vu.execLower(instr, vu.m_activeVuData, vu.m_activeVuDataSize, *vu.m_activeGs, vu.m_activeMemory, 0u);
+}
+
+PS2_VU_ALWAYS_INLINE void VU1Interpreter::branchTo(uint32_t instr)
+{
+    m_state.branchPending = true;
+    m_state.branchTarget = (m_state.pc + 8 + IMM11(instr) * 8) & microAddressMask();
+    m_state.branchDelay = 1;
+}
+
+// Same behaviour as the cases of execLower.
+template <int Op>
+void VU1Interpreter::lowerSimple(VU1Interpreter &vu, uint32_t instr)
+{
+    VU1State &state = vu.m_state;
+    const uint32_t t = VIT(instr);
+    const uint32_t s = VIS(instr);
+    const uint32_t d = VID(instr);
+    const auto writeVi = [&](uint32_t reg, int32_t value)
+    {
+        if (reg != 0u)
+            state.vi[reg] = value;
+    };
+    // Null when the quadword is outside VU memory.
+    const auto quadAt = [&](uint32_t index) -> float *
+    {
+        const uint32_t address = (index * 16u) & (vu.m_activeVuDataSize - 1u);
+        return address + 16u <= vu.m_activeVuDataSize ? reinterpret_cast<float *>(vu.m_activeVuData + address) : nullptr;
+    };
+    const auto store = [&](const float *target, const void *words)
+    {
+        if (target)
+            vu.storeQuad(static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(target) - vu.m_activeVuData), static_cast<const uint32_t *>(words), DEST(instr));
+    };
+
+    if constexpr (Op == Lq)
+    {
+        if (const float *source = quadAt(static_cast<uint32_t>(state.vi[s] + IMM11(instr))))
+            blendLanes(state.vf[FT(instr)], _mm_loadu_ps(source), DEST(instr));
+    }
+    else if constexpr (Op == Lqi)
+    {
+        if (const float *source = quadAt(static_cast<uint16_t>(state.vi[s])))
+            blendLanes(state.vf[FT(instr)], _mm_loadu_ps(source), DEST(instr));
+        writeVi(s, static_cast<int16_t>(state.vi[s] + 1));
+    }
+    else if constexpr (Op == Sq)
+        store(quadAt(static_cast<uint32_t>(state.vi[t] + IMM11(instr))), state.vf[FS(instr)]);
+    else if constexpr (Op == Sqi)
+    {
+        store(quadAt(static_cast<uint16_t>(state.vi[t])), state.vf[FS(instr)]);
+        writeVi(t, static_cast<int16_t>(state.vi[t] + 1));
+    }
+    else if constexpr (Op == Isw)
+    {
+        const uint32_t value = static_cast<uint16_t>(state.vi[t]);
+        const uint32_t words[4] = {value, value, value, value};
+        store(quadAt(static_cast<uint32_t>(state.vi[s] + IMM11(instr))), words);
+    }
+    else if constexpr (Op == Iaddiu || Op == Isubiu)
+    {
+        const int32_t immediate = static_cast<int32_t>((instr & 0x7FFu) | ((instr >> 10) & 0x7800u));
+        writeVi(t, static_cast<int16_t>(Op == Iaddiu ? state.vi[s] + immediate : state.vi[s] - immediate));
+    }
+    else if constexpr (Op == Iaddi)
+        writeVi(t, static_cast<int16_t>(state.vi[s] + (static_cast<int32_t>(instr << 21) >> 27)));
+    else if constexpr (Op == Iadd)
+        writeVi(d, static_cast<int16_t>(state.vi[s] + state.vi[t]));
+    else if constexpr (Op == Iand)
+        writeVi(d, state.vi[s] & state.vi[t]);
+    else if constexpr (Op == Ior)
+        writeVi(d, state.vi[s] | state.vi[t]);
+    else if constexpr (Op == Fsand)
+        writeVi(t, static_cast<int32_t>(state.status & (((instr >> 10) & 0x800u) | (instr & 0x7FFu))));
+    else if constexpr (Op == Ibeq || Op == Ibne)
+    {
+        if ((static_cast<int16_t>(vu.readBranchVi(static_cast<uint8_t>(s))) == static_cast<int16_t>(vu.readBranchVi(static_cast<uint8_t>(t)))) == (Op == Ibeq))
+            vu.branchTo(instr);
+    }
+    else if constexpr (Op == Move)
+        blendLanes(state.vf[FT(instr)], _mm_loadu_ps(state.vf[FS(instr)]), DEST(instr));
+    else if constexpr (Op == Mtir)
+    {
+        int32_t bits = 0;
+        std::memcpy(&bits, &state.vf[FS(instr)][(instr >> 21) & 3u], sizeof(bits));
+        writeVi(t, static_cast<int16_t>(bits));
+    }
+    else if constexpr (Op == Mfir)
+        blendLanes(state.vf[FT(instr)], _mm_castsi128_ps(_mm_set1_epi32(static_cast<int16_t>(state.vi[s]))), DEST(instr));
+}
+
+VU1Interpreter::InstructionHandler VU1Interpreter::selectLowerHandler(uint32_t instr)
+{
+    switch (instr >> 25)
+    {
+    case 0x00: return &lowerSimple<Lq>;
+    case 0x01: return &lowerSimple<Sq>;
+    case 0x05: return &lowerSimple<Isw>;
+    case 0x08: return &lowerSimple<Iaddiu>;
+    case 0x09: return &lowerSimple<Isubiu>;
+    case 0x16: return &lowerSimple<Fsand>;
+    case 0x28: return &lowerSimple<Ibeq>;
+    case 0x29: return &lowerSimple<Ibne>;
+    case 0x40:
+        break;
+    default:
+        return &lowerGeneric;
+    }
+    switch (instr & 0x3Fu)
+    {
+    case 0x30: return &lowerSimple<Iadd>;
+    case 0x32: return &lowerSimple<Iaddi>;
+    case 0x34: return &lowerSimple<Iand>;
+    case 0x35: return &lowerSimple<Ior>;
+    case 0x3C:
+    case 0x3D:
+    case 0x3E:
+    case 0x3F:
+        break;
+    default:
+        return &lowerGeneric;
+    }
+    switch ((instr & 0x3u) | ((instr >> 4) & 0x7Cu))
+    {
+    case 0x30: return &lowerSimple<Move>;
+    case 0x34: return &lowerSimple<Lqi>;
+    case 0x35: return &lowerSimple<Sqi>;
+    case 0x3B: return nullptr; // WAITQ only waits
+    case 0x3C: return &lowerSimple<Mtir>;
+    case 0x3D: return &lowerSimple<Mfir>;
+    default: return &lowerGeneric;
+    }
+}
+
 void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr)
 {
     (void)upperInstr;

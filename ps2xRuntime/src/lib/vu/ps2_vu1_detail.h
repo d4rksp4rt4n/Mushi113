@@ -2,6 +2,14 @@
 #define PS2_VU1_DETAIL_H
 
 #include <cstdint>
+#include <smmintrin.h>
+
+// For the few helpers every issued instruction goes through; compilers judge them too big on their own.
+#if defined(_MSC_VER)
+#define PS2_VU_ALWAYS_INLINE __forceinline
+#else
+#define PS2_VU_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
 
 // Instruction field extraction helpers
 static inline uint8_t DEST(uint32_t i) { return (uint8_t)((i >> 21) & 0xF); }
@@ -30,5 +38,11 @@ static inline int16_t IMM15(uint32_t i)
 alignas(16) inline constexpr uint32_t kDestMask[16][4] = {
     {0, 0, 0, 0}, {0, 0, 0, ~0u}, {0, 0, ~0u, 0}, {0, 0, ~0u, ~0u}, {0, ~0u, 0, 0}, {0, ~0u, 0, ~0u}, {0, ~0u, ~0u, 0}, {0, ~0u, ~0u, ~0u},
     {~0u, 0, 0, 0}, {~0u, 0, 0, ~0u}, {~0u, 0, ~0u, 0}, {~0u, 0, ~0u, ~0u}, {~0u, ~0u, 0, 0}, {~0u, ~0u, 0, ~0u}, {~0u, ~0u, ~0u, 0}, {~0u, ~0u, ~0u, ~0u}};
+
+// Replaces the lanes of a register named by the dest field.
+PS2_VU_ALWAYS_INLINE void blendLanes(float *target, __m128 value, uint32_t dest)
+{
+    _mm_storeu_ps(target, _mm_blendv_ps(_mm_loadu_ps(target), value, _mm_load_ps(reinterpret_cast<const float *>(kDestMask[dest]))));
+}
 
 #endif

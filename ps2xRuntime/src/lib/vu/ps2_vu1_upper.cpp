@@ -152,12 +152,7 @@ void VU1Interpreter::upperFmac(VU1Interpreter &vu, uint32_t instr)
     entry->status = (negative != 0u ? 0x2u : 0u) | (zeros != 0u ? 0x1u : 0u);
     entry->extraSticky = extraSticky;
 
-    storeLanes(ToAcc ? state.acc : state.vf[FD(instr)], result, dest);
-}
-
-void VU1Interpreter::storeLanes(float *target, __m128 value, uint32_t dest)
-{
-    _mm_storeu_ps(target, _mm_blendv_ps(_mm_loadu_ps(target), value, _mm_load_ps(reinterpret_cast<const float *>(kDestMask[dest]))));
+    blendLanes(ToAcc ? state.acc : state.vf[FD(instr)], result, dest);
 }
 
 template <bool IsMax, int Source>
@@ -169,7 +164,7 @@ void VU1Interpreter::upperMinMax(VU1Interpreter &vu, uint32_t instr)
     const __m128 right = normalizeLanes(source == FmacSource::Broadcast ? _mm_set1_ps(state.vf[FT(instr)][instr & 3u])
                                         : source == FmacSource::Vector  ? _mm_loadu_ps(state.vf[FT(instr)])
                                                                         : _mm_set1_ps(state.i));
-    storeLanes(state.vf[FD(instr)], IsMax ? _mm_max_ps(vs, right) : _mm_min_ps(vs, right), DEST(instr));
+    blendLanes(state.vf[FD(instr)], IsMax ? _mm_max_ps(vs, right) : _mm_min_ps(vs, right), DEST(instr));
 }
 
 template <int FractionBits, bool ToFloat>
@@ -188,7 +183,7 @@ void VU1Interpreter::upperConvert(VU1Interpreter &vu, uint32_t instr)
         const __m128i tooBig = _mm_castps_si128(_mm_cmpge_ps(scaled, _mm_set1_ps(2147483648.0f)));
         result = _mm_castsi128_ps(_mm_xor_si128(_mm_cvttps_epi32(scaled), tooBig));
     }
-    storeLanes(state.vf[FT(instr)], result, DEST(instr));
+    blendLanes(state.vf[FT(instr)], result, DEST(instr));
 }
 
 void VU1Interpreter::upperGeneric(VU1Interpreter &vu, uint32_t instr)
@@ -196,7 +191,7 @@ void VU1Interpreter::upperGeneric(VU1Interpreter &vu, uint32_t instr)
     vu.execUpper(instr);
 }
 
-VU1Interpreter::UpperHandler VU1Interpreter::selectUpperHandler(uint32_t instr)
+VU1Interpreter::InstructionHandler VU1Interpreter::selectUpperHandler(uint32_t instr)
 {
     const uint32_t op = instr & 0x3Fu;
     const bool toAcc = op >= 0x3Cu;
@@ -239,7 +234,7 @@ VU1Interpreter::UpperHandler VU1Interpreter::selectUpperHandler(uint32_t instr)
     // [kind - 1][source][to ACC]
 #define PS2_VU_FMAC_SOURCE(kind, source) {&upperFmac<kind, source, false>, &upperFmac<kind, source, true>}
 #define PS2_VU_FMAC_KIND(kind) {PS2_VU_FMAC_SOURCE(kind, 0), PS2_VU_FMAC_SOURCE(kind, 1), PS2_VU_FMAC_SOURCE(kind, 2), PS2_VU_FMAC_SOURCE(kind, 3)}
-    static constexpr UpperHandler kHandlers[5][4][2] = {PS2_VU_FMAC_KIND(1), PS2_VU_FMAC_KIND(2), PS2_VU_FMAC_KIND(3), PS2_VU_FMAC_KIND(4), PS2_VU_FMAC_KIND(5)};
+    static constexpr InstructionHandler kHandlers[5][4][2] = {PS2_VU_FMAC_KIND(1), PS2_VU_FMAC_KIND(2), PS2_VU_FMAC_KIND(3), PS2_VU_FMAC_KIND(4), PS2_VU_FMAC_KIND(5)};
 #undef PS2_VU_FMAC_KIND
 #undef PS2_VU_FMAC_SOURCE
     const FmacOp fmac = kFmacTable[index];

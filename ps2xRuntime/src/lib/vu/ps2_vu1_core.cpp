@@ -66,9 +66,37 @@ VU1Interpreter::VU1Interpreter(Unit unit)
     reset();
 }
 
+namespace
+{
+    // Rounds towards zero, as the VU does, for as long as it lives. Programs are often only a few hundred
+    // instructions long, so where only SSE is in use the C library's calls are worth avoiding.
+    class VuRounding
+    {
+    public:
+        VuRounding(const VuRounding &) = delete;
+        VuRounding &operator=(const VuRounding &) = delete;
+#if defined(_MSC_VER)
+        VuRounding() : m_previous(_mm_getcsr()) { _mm_setcsr(m_previous | _MM_ROUND_TOWARD_ZERO); }
+        ~VuRounding() { _mm_setcsr((_mm_getcsr() & ~static_cast<unsigned int>(_MM_ROUND_MASK)) | (m_previous & _MM_ROUND_MASK)); }
+
+    private:
+        unsigned int m_previous;
+#else
+        VuRounding() : m_previous(std::fegetround()) { std::fesetround(FE_TOWARDZERO); }
+        ~VuRounding()
+        {
+            if (m_previous != -1)
+                std::fesetround(m_previous);
+        }
+
+    private:
+        int m_previous;
+#endif
+    };
+}
+
 void VU1Interpreter::resetScheduler()
 {
-    m_flagPipeline = {};
     m_flagHead = 0;
     m_flagCount = 0;
     m_fdiv = {};
@@ -148,19 +176,10 @@ int32_t VU1Interpreter::readBranchVi(uint8_t reg) const
     return m_state.vi[reg];
 }
 
-void VU1Interpreter::recordViWriteForBranch(uint8_t reg, int32_t oldValue)
-{
-    if (reg == 0u)
-        return;
-    m_viBranchBackupValue = oldValue;
-    m_viBranchBackupReg = reg;
-    m_viBranchBackupValid = true;
-}
-
 void VU1Interpreter::applyDest(float *dst, const float *result, uint8_t dest)
 {
     // One 16-byte store: the next reader loads the whole register, and separate lane stores would not forward to it.
-    storeLanes(dst, _mm_loadu_ps(result), dest);
+    blendLanes(dst, _mm_loadu_ps(result), dest);
 }
 
 void VU1Interpreter::applyDestAcc(const float *result, uint8_t dest)
@@ -804,25 +823,24 @@ void VU1Interpreter::flushPipelines()
     retireFlags();
 }
 
-uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
+PS2_VU_ALWAYS_INLINE uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
 {
     uint64_t ready = m_cycle;
     const uint32_t now = static_cast<uint32_t>(m_cycle - m_readyBase);
-    __m128i latest = _mm_setzero_si128();
-    for (uint32_t index = 0; index < decoded.interlockVfCount; ++index)
+    const auto readyAt = [&](const VfAccess &access)
     {
-        const VfAccess access = decoded.interlockVf[index];
-        latest = _mm_max_epu32(latest, _mm_and_si128(_mm_load_si128(reinterpret_cast<const __m128i *>(m_vfReady[access.reg].data())),
-                                                     _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[access.lanes]))));
-    }
+        return _mm_and_si128(_mm_load_si128(reinterpret_cast<const __m128i *>(m_vfReady[access.reg].data())),
+                             _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[access.lanes])));
+    };
+    __m128i latest = _mm_max_epu32(_mm_max_epu32(readyAt(decoded.interlockVf[0]), readyAt(decoded.interlockVf[1])),
+                                   _mm_max_epu32(readyAt(decoded.interlockVf[2]), readyAt(decoded.interlockVf[3])));
+    latest = _mm_max_epu32(latest, _mm_cvtsi32_si128(static_cast<int>(std::max(m_viReady[decoded.interlockVi[0]], m_viReady[decoded.interlockVi[1]]))));
     if (_mm_movemask_epi8(_mm_cmpgt_epi32(latest, _mm_set1_epi32(static_cast<int>(now)))) != 0)
     {
         latest = _mm_max_epu32(latest, _mm_shuffle_epi32(latest, _MM_SHUFFLE(1, 0, 3, 2)));
         latest = _mm_max_epu32(latest, _mm_shuffle_epi32(latest, _MM_SHUFFLE(2, 3, 0, 1)));
         ready = m_readyBase + static_cast<uint32_t>(_mm_cvtsi128_si32(latest));
     }
-    for (uint32_t pending = decoded.interlockVi; pending != 0u; pending &= pending - 1u)
-        ready = std::max(ready, m_readyBase + m_viReady[std::countr_zero(pending)]);
 
     if (!decoded.usesSlowUnit)
         return ready;
@@ -839,22 +857,18 @@ uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &d
     return ready;
 }
 
-void VU1Interpreter::markPairWrites(const DecodedInstructionPair &decoded)
+PS2_VU_ALWAYS_INLINE void VU1Interpreter::markPairWrites(const DecodedInstructionPair &decoded)
 {
     const uint32_t now = static_cast<uint32_t>(m_cycle - m_readyBase);
-    const auto mark = [&](const VfAccess &write, const InstructionUsage &usage)
+    for (uint32_t index = 0; index < 2u; ++index)
     {
-        const uint32_t ready = now + (usage.vfLatency != 0u ? usage.vfLatency : usage.latency);
+        const VfAccess write = decoded.markVf[index];
         __m128i *const target = reinterpret_cast<__m128i *>(m_vfReady[write.reg].data());
-        _mm_store_si128(target, _mm_blendv_epi8(_mm_load_si128(target), _mm_set1_epi32(static_cast<int>(ready)),
+        _mm_store_si128(target, _mm_blendv_epi8(_mm_load_si128(target), _mm_set1_epi32(static_cast<int>(now + decoded.markVfLatency[index])),
                                                 _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[write.lanes]))));
-    };
-    if (decoded.lowerUsage.vfWrite.reg != 0u && decoded.suppressedLowerVf != decoded.lowerUsage.vfWrite.reg)
-        mark(decoded.lowerUsage.vfWrite, decoded.lowerUsage);
-    if (decoded.upperUsage.vfWrite.reg != 0u)
-        mark(decoded.upperUsage.vfWrite, decoded.upperUsage);
-    for (uint32_t pending = decoded.lowerUsage.viWrite & 0xFFFEu; pending != 0u; pending &= pending - 1u)
-        m_viReady[std::countr_zero(pending)] = now + (decoded.lowerUsage.viLatency != 0u ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency);
+    }
+    m_viReady[decoded.markVi] = now + decoded.markViLatency;
+    m_viReady[0] = 0u;
 }
 
 VU1Interpreter::InstructionUsage VU1Interpreter::decodeUpperUsage(uint32_t upper) const
@@ -1317,13 +1331,39 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::decodeInstructionPair(con
     decoded.upperHandler = selectUpperHandler(decoded.upper);
     decoded.hasLower = !decoded.iBit && decoded.lower != 0u && decoded.lower != 0x8000033Cu;
     decoded.hasControlBits = decoded.eBit || decoded.dBit || decoded.tBit;
+    uint32_t interlocks = 0;
     for (const InstructionUsage *usage : {&decoded.upperUsage, &decoded.lowerUsage})
         for (uint32_t index = 0; index < usage->vfReadCount; ++index)
             if (usage->vfRead[index].reg != 0u)
-                decoded.interlockVf[decoded.interlockVfCount++] = usage->vfRead[index];
-    decoded.interlockVi = decoded.lowerUsage.viRead & 0xFFFEu;
+                decoded.interlockVf[interlocks++] = usage->vfRead[index];
+    const InstructionUsage &lowerUse = decoded.lowerUsage;
+    // No instruction reads more than two VI registers or writes more than one.
+    if (uint32_t reads = lowerUse.viRead & 0xFFFEu; reads != 0u)
+    {
+        decoded.interlockVi[0] = static_cast<uint8_t>(std::countr_zero(reads));
+        reads &= reads - 1u;
+        decoded.interlockVi[1] = reads != 0u ? static_cast<uint8_t>(std::countr_zero(reads)) : uint8_t{0};
+    }
+    if (const uint32_t writes = lowerUse.viWrite & 0xFFFEu; writes != 0u)
+    {
+        decoded.markVi = static_cast<uint8_t>(std::countr_zero(writes));
+        decoded.markViLatency = lowerUse.viLatency != 0u ? lowerUse.viLatency : lowerUse.latency;
+        if (lowerUse.delaysNextBranchRead)
+            decoded.branchBackupVi = decoded.markVi;
+    }
+    if (lowerUse.vfWrite.reg != 0u && decoded.suppressedLowerVf != lowerUse.vfWrite.reg)
+    {
+        decoded.markVf[0] = lowerUse.vfWrite;
+        decoded.markVfLatency[0] = lowerUse.vfLatency != 0u ? lowerUse.vfLatency : lowerUse.latency;
+    }
+    if (upperWriteReg != 0u)
+    {
+        decoded.markVf[1] = decoded.upperUsage.vfWrite;
+        decoded.markVfLatency[1] = decoded.upperUsage.vfLatency != 0u ? decoded.upperUsage.vfLatency : decoded.upperUsage.latency;
+    }
     if (decoded.hasLower)
     {
+        decoded.lowerHandler = selectLowerHandler(decoded.lower);
         const uint32_t opHi = decoded.lower >> 25;
         decoded.readsFlags = opHi >= 0x10u && opHi <= 0x1Cu && opHi != 0x11u && opHi != 0x15u;
         decoded.usesSlowUnit = decoded.lowerUsage.pipeline == PipelineFdiv || decoded.lowerUsage.pipeline == PipelineEfu ||
@@ -1425,8 +1465,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     m_activeGs = &gs;
     m_activeMemory = memory;
 
-    const int previousRoundingMode = std::fegetround();
-    const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
+    const VuRounding rounding;
     const uint64_t budgetEnd = m_cycle + maxCycles;
     if (m_cycle - m_readyBase > 0x40000000u) // keep the 32-bit scoreboard far from wrapping
     {
@@ -1481,13 +1520,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                 break;
         }
 
-        uint8_t writtenVi = 0u;
-        int32_t oldVi = 0;
-        if (const uint32_t viWrite = decoded.lowerUsage.viWrite & 0xFFFEu; viWrite != 0u)
-        {
-            writtenVi = static_cast<uint8_t>(std::countr_zero(viWrite));
-            oldVi = m_state.vi[writtenVi];
-        }
+        const int32_t oldVi = m_state.vi[decoded.branchBackupVi];
 
         if (decoded.readsFlags)
             retireFlags();
@@ -1503,35 +1536,27 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         }
         else if (decoded.upperVfShadowReg != 0u)
         {
-            float oldVf[4]{};
-            float upperVf[4]{};
-            std::memcpy(oldVf,
-                        m_state.vf[decoded.upperVfShadowReg],
-                        sizeof(oldVf));
+            // The lower instruction reads the register as it was before the upper one wrote it.
+            float *const shadowed = m_state.vf[decoded.upperVfShadowReg];
+            const __m128 before = _mm_loadu_ps(shadowed);
             issueUpper(decoded);
-            std::memcpy(upperVf,
-                        m_state.vf[decoded.upperVfShadowReg],
-                        sizeof(upperVf));
-            std::memcpy(m_state.vf[decoded.upperVfShadowReg],
-                        oldVf,
-                        sizeof(oldVf));
-            execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
-            std::memcpy(m_state.vf[decoded.upperVfShadowReg],
-                        upperVf,
-                        sizeof(upperVf));
+            const __m128 after = _mm_loadu_ps(shadowed);
+            _mm_storeu_ps(shadowed, before);
+            if (decoded.lowerHandler)
+                decoded.lowerHandler(*this, decoded.lower);
+            _mm_storeu_ps(shadowed, after);
         }
         else
         {
             issueUpper(decoded);
-            if (decoded.hasLower)
-                execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
+            if (decoded.lowerHandler)
+                decoded.lowerHandler(*this, decoded.lower);
         }
 
-        m_viBranchBackupValid = false;
-
         markPairWrites(decoded);
-        if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead)
-            recordViWriteForBranch(writtenVi, oldVi);
+        m_viBranchBackupValue = oldVi;
+        m_viBranchBackupReg = decoded.branchBackupVi;
+        m_viBranchBackupValid = decoded.branchBackupVi != 0u;
 
         _mm_storeu_ps(m_state.vf[0], _mm_setr_ps(0.0f, 0.0f, 0.0f, 1.0f));
         m_state.vi[0] = 0;
@@ -1602,6 +1627,4 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         m_pendingHaltT = false;
     }
     m_state.cycles = m_cycle;
-    if (useVuRounding && previousRoundingMode != -1)
-        std::fesetround(previousRoundingMode);
 }
