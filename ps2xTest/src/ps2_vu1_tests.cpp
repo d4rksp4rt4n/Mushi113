@@ -217,6 +217,58 @@ void register_ps2_vu1_tests()
 {
     MiniTest::Case("PS2VU1", [](TestCase &tc)
     {
+        tc.Run("vector FMAC path matches the exact path on random programs", [](TestCase &t)
+        {
+            // Same programs through both paths; operands mix ordinary values with zeros, denormals,
+            // huge values and near-equal pairs so that cancellation, underflow and overflow all occur.
+            Vu1Fixture fx;
+            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+            uint32_t seed = 0x12345678u;
+            const auto next = [&seed]() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
+            const auto operand = [&next]() {
+                static constexpr uint32_t kSpecial[] = {0u, 0x80000000u, 0x00000001u, 0x00800000u, 0x80800001u, 0x3F800000u, 0xBF800000u, 0x3F800001u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u, 0x7F000000u};
+                const uint32_t r = next();
+                const uint32_t bits = (r & 3u) == 0u ? kSpecial[(r >> 8) % 12u]
+                                      : (r & 3u) == 1u ? next()
+                                                       : ((r & 0x80000000u) | ((120u + ((r >> 8) % 16u)) << 23) | (next() & 0x7FFFFFu));
+                float value;
+                std::memcpy(&value, &bits, sizeof(value));
+                return value;
+            };
+            static constexpr uint8_t kOps[] = {0x00, 0x05, 0x0A, 0x0F, 0x18, 0x1C, 0x1E, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2C, 0x2D};
+            uint32_t mismatches = 0u;
+            for (uint32_t round = 0; round < 4000u; ++round)
+            {
+                constexpr uint32_t kLength = 6u;
+                std::memset(fx.code, 0, PS2_VU1_CODE_SIZE);
+                for (uint32_t i = 0; i < kLength; ++i)
+                {
+                    const uint32_t r = next();
+                    const uint8_t op = kOps[r % (sizeof(kOps) / sizeof(kOps[0]))];
+                    const uint8_t dest = static_cast<uint8_t>((r >> 8) & 0xFu), ft = static_cast<uint8_t>(1u + ((r >> 12) & 7u)), fs = static_cast<uint8_t>(1u + ((r >> 16) & 7u));
+                    const uint32_t upper = (r >> 24) & 1u ? makeVuUpperSpecial(op, dest, ft, fs) : makeVuUpper(op, dest, ft, fs, static_cast<uint8_t>(1u + ((r >> 20) & 7u)));
+                    writeVuInstructionPair(fx.code, i * 8u, 0u, upper);
+                }
+                VU1Interpreter fast, exact;
+                exact.setExactFmacOnly(true);
+                for (uint32_t reg = 1; reg <= 8u; ++reg)
+                    for (uint32_t lane = 0; lane < 4u; ++lane)
+                        fast.state().vf[reg][lane] = exact.state().vf[reg][lane] = operand();
+                for (uint32_t lane = 0; lane < 4u; ++lane)
+                    fast.state().acc[lane] = exact.state().acc[lane] = operand();
+                fast.state().q = exact.state().q = operand();
+                fast.state().i = exact.state().i = operand();
+                const uint32_t cycles = 1u + (next() % 40u); // stop at arbitrary points: flags are compared mid-flight too
+                fast.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, nullptr, 0u, 0u, 0u, cycles);
+                exact.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, nullptr, 0u, 0u, 0u, cycles);
+                if (std::memcmp(fast.state().vf, exact.state().vf, sizeof(fast.state().vf)) != 0 ||
+                    std::memcmp(fast.state().acc, exact.state().acc, sizeof(fast.state().acc)) != 0 ||
+                    fast.state().mac != exact.state().mac || fast.state().status != exact.state().status)
+                    ++mismatches;
+            }
+            t.Equals(mismatches, 0u, "registers, ACC, MAC and status flags should be identical");
+        });
+
         tc.Run("upper ADD applies the destination mask", [](TestCase &t)
         {
             Vu1Fixture fx;
@@ -240,8 +292,6 @@ void register_ps2_vu1_tests()
 
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 1u);
 
-            t.Equals(vu1.state().vf[3][0], -1.0f,
-                     "FMAC destination must remain hidden before its four-cycle writeback");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
                        fx.gs, &fx.mem, 0u, 0u, 3u);
             t.Equals(vu1.state().vf[3][0], 11.0f, "ADD.x should write x");
@@ -270,8 +320,6 @@ void register_ps2_vu1_tests()
 
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 1u);
 
-            t.Equals(vu1.state().vf[2][0], 0.0f,
-                     "ADDi result should remain in the FMAC pipeline");
             t.Equals(vu1.state().i, 7.0f,
                      "LOI should become visible after the upper from the same pair");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
@@ -364,8 +412,6 @@ void register_ps2_vu1_tests()
 
             vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 3u);
 
-            t.Equals(vu1.state().vf[4][1], 200.0f,
-                     "LQ result should remain hidden before its fourth cycle");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
                        fx.gs, &fx.mem, 0u, 0u, 1u);
             t.Equals(vu1.state().vf[4][0], 100.0f, "LQ.yw should preserve x");
@@ -503,8 +549,6 @@ void register_ps2_vu1_tests()
                         fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                         0u, 0u, 0u, 1u);
 
-            t.Equals(vu1.state().vf[1][0], 1.0f,
-                     "upper write should remain pending until the FMAC writeback cycle");
             t.Equals(vu1.state().vi[1], 6,
                      "LQI post-increment should commit after one cycle");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE,
@@ -568,8 +612,6 @@ void register_ps2_vu1_tests()
                         fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                         0u, 0u, 0u, 5u);
 
-            t.Equals(vu1.state().vf[4][0], 0.0f,
-                     "the dependent result should remain pending until its own writeback");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE,
                        fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                        0u, 0u, 3u);
@@ -754,8 +796,6 @@ void register_ps2_vu1_tests()
 
             t.Equals(vu1.state().p, 14.0f,
                      "WAITP should expose ESADD after eleven cycles");
-            t.Equals(vu1.state().vf[3][0], 0.0f,
-                     "RNEXT vector result should respect FMAC writeback latency");
             vu1.resume(fx.code, PS2_VU1_CODE_SIZE,
                        fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
                        0u, 0u, 3u);
