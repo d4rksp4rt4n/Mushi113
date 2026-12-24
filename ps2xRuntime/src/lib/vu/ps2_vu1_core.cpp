@@ -2,6 +2,7 @@
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
+#include "ps2_vu1_compiled.h"
 #include "ps2_vu1_detail.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <ps2_log.h>
 #include <smmintrin.h>
+#include <vector>
 
 namespace
 {
@@ -22,6 +24,18 @@ namespace
     {
         return static_cast<uint8_t>(1u << (3u - component));
     }
+
+    std::vector<const VU1CompiledImage *> &compiledImages()
+    {
+        static std::vector<const VU1CompiledImage *> images; // filled during static initialisation
+        return images;
+    }
+}
+
+bool registerVU1CompiledImage(const VU1CompiledImage &image)
+{
+    compiledImages().push_back(&image);
+    return true;
 }
 
 void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
@@ -1379,6 +1393,12 @@ void VU1Interpreter::rebuildDecodedCodeCache(const uint8_t *vuCode, uint32_t cod
     for (uint32_t i = 0; i < pairCount; ++i)
         m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
 
+    m_compiled = nullptr;
+    if (m_unit == Unit::VU1)
+        for (const VU1CompiledImage *image : compiledImages())
+            if (image->codeSize == codeSize && std::memcmp(image->code, vuCode, codeSize) == 0)
+                m_compiled = image;
+
     m_cachedVuCode = vuCode;
     m_cachedMemory = memory;
     m_cachedCodeSize = codeSize;
@@ -1484,7 +1504,16 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         else
             pair.upperHandler(*this, pair.upper);
     };
-    while (m_cycle < budgetEnd && !m_stopRequested)
+    // A fresh start of a program that was translated ahead of time.
+    if (cache && m_compiled && m_cycle == m_readyBase && !m_exactFmacOnly && !m_state.branchPending && !m_state.ebit &&
+        !m_state.haltAfterDelaySlot && !m_xgkick.active && !m_fdiv.valid && m_flagCount == 0u)
+        for (uint32_t i = 0; i < m_compiled->entryCount; ++i)
+            if (m_compiled->entries[i].pc == m_state.pc)
+            {
+                programEnded = m_compiled->entries[i].run(*this, budgetEnd);
+                break;
+            }
+    while (!programEnded && m_cycle < budgetEnd && !m_stopRequested)
     {
         if (m_cycle >= m_nextScalarCycle)
             commitScalars();

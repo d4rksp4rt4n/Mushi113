@@ -1882,6 +1882,17 @@ void register_ps2_gs_tests()
             t.Equals(backend.ReadVram(GS_PSM_CT32, 64u, 1u, 3u, 0u), 0x01020304u, "direct writes stay ordered");
         });
 
+        tc.Run("banded GS backend marks pages around the end of GS memory", [](TestCase &t)
+        {
+            std::bitset<512> pages;
+            GSBandedCpuBackend::addPages(pages, GS_PSM_CT32, 510u << 5u, 1u, 64u, 128u);
+            t.IsTrue(pages.count() == 4u && pages[510] && pages[511] && pages[0] && pages[1], "four pages from 510 on");
+            GSBandedCpuBackend::addPages(pages, GS_PSM_CT32, 16u << 5u, 1u, 64u, 32u);
+            t.IsTrue(pages.count() == 5u && pages[16], "pages marked before should stay");
+            GSBandedCpuBackend::addPages(pages, GS_PSM_CT32, 3u << 5u, 16u, 1024u, 1024u);
+            t.IsTrue(pages.all(), "a picture of 512 pages covers everything");
+        });
+
         tc.Run("banded GS backend draws random primitives like the plain one", [](TestCase &t)
         {
             std::mt19937 random(20488u);

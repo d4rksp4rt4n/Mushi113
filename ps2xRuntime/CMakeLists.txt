@@ -470,6 +470,11 @@ if(PS2X_ENABLE_RUNNER_UNITY_BUILD)
         UNITY_BUILD ON
         UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
     )
+    # Output of tools/vu1gen.cpp: optional, and its VU field helpers would clash with the recompiled code.
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/runner/vu1_compiled.cpp" PROPERTIES
+        SKIP_UNITY_BUILD_INCLUSION ON
+        SKIP_PRECOMPILE_HEADERS ON
+    )
 endif()
 
 if(PS2X_ENABLE_RUNNER_PCH)

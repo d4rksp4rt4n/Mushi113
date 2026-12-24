@@ -4,6 +4,7 @@
 #include "runtime/gs/ps2_gs_psmct32.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_vu1.h"
+#include "../../ps2xRuntime/src/lib/vu/ps2_vu1_compiled.h"
 
 #include <cmath>
 #include <cstdint>
@@ -1756,6 +1757,55 @@ void register_ps2_vu1_tests()
                      "reserved opcode should retain the diagnostic PC");
             t.Equals(vu1.state().vi[1], 0,
                      "instruction following a reserved opcode must not execute");
+        });
+
+        tc.Run("a translated VU1 program replaces the interpreter only for exactly its own code", [](TestCase &t)
+        {
+            Vu1Fixture fx;
+            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+            writeVuInstructionPair(fx.code, 0u, makeVuIaddiu(1u, 0u, 7), kVuUpperNop);
+            writeVuInstructionPair(fx.code, 8u, makeVuIaddiu(2u, 0u, 9), kVuUpperNop | 0x40000000u); // E bit
+            writeVuInstructionPair(fx.code, 16u, 0u, kVuUpperNop);
+
+            // Stands for the first instruction, with a result of its own, and leaves the rest to the interpreter.
+            static std::vector<uint32_t> code(PS2_VU1_CODE_SIZE / 4u);
+            std::memcpy(code.data(), fx.code, PS2_VU1_CODE_SIZE);
+            static const VU1CompiledImage::Entry entry = {0u, [](VU1Interpreter &vu, uint64_t)
+                                                          { vu.state().vi[1] = 70; vu.state().pc = 8u; return false; }};
+            static const VU1CompiledImage image = {code.data(), PS2_VU1_CODE_SIZE, &entry, 1u};
+            registerVU1CompiledImage(image);
+
+            VU1Interpreter vu1;
+            const auto run = [&]()
+            { vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem); };
+            run();
+            t.Equals(vu1.state().vi[1], 70, "the translated program should run");
+            t.Equals(vu1.state().vi[2], 9, "the interpreter should continue where it stopped");
+
+            fx.code[PS2_VU1_CODE_SIZE - 1u] = 1u;
+            fx.mem.markVU1CodeModified();
+            run();
+            t.Equals(vu1.state().vi[1], 7, "other code should be interpreted");
+        });
+
+        tc.Run("VIF1 V4-32 UNPACK honours STCYCL skips and wraps at the end of VU memory", [](TestCase &t)
+        {
+            Vu1Fixture fx;
+            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+            std::vector<uint32_t> packet = {makeVifCmd(0x01u, 0u, 0x0203u), makeVifCmd(0x6Cu, 5u, 0x3FDu)}; // CL=3 WL=2
+            for (uint32_t i = 1; i <= 20u; ++i)
+                packet.push_back(i);
+            fx.mem.processVIF1Data(reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 4u));
+            const uint32_t expected[] = {0x3FDu, 0x3FEu, 0x000u, 0x001u, 0x003u};
+            for (uint32_t i = 0; i < 5u; ++i)
+            {
+                uint32_t words[4];
+                std::memcpy(words, fx.data + expected[i] * 16u, sizeof(words));
+                t.IsTrue(words[0] == i * 4u + 1u && words[3] == i * 4u + 4u, "each vector should land after the skipped ones");
+            }
+            uint32_t skipped = 0;
+            std::memcpy(&skipped, fx.data + 0x3FFu * 16u, sizeof(skipped));
+            t.Equals(skipped, 0u, "skipped quadwords should stay as they were");
         });
     });
 }

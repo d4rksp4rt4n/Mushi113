@@ -577,7 +577,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             {
                 const uint8_t *srcBase = data + pos;
                 uint32_t srcIndex = 0u;
-                for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
+                const uint32_t addMode = vif1_regs.mode & 3u;
+                // Plain V4-32, by far the most common format, copies whole quadwords.
+                const bool plainCopy = vl == 0u && vn == 3u && !maskEnable && cl >= wl && (addMode == 0u || addMode == 3u);
+                for (uint32_t block = 0, left = plainCopy ? writeVectorCount : 0u; left != 0u; ++block)
+                    for (uint32_t i = 0; i < wl && left != 0u; ++i, --left, srcBase += 16u)
+                        std::memcpy(m_vu1Data + ((vuAddr + block * cl + i) & 0x3FFu) * 16u, srcBase, 16u);
+                for (uint32_t writeIndex = plainCopy ? writeVectorCount : 0u; writeIndex < writeVectorCount; ++writeIndex)
                 {
                     const uint32_t cyclePos = writeIndex % wl;
                     const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);

@@ -424,12 +424,15 @@ std::shared_ptr<HiresTexture> GSHiresBackend::texture(const GSDrawState &state)
         if (!pages.test(page))
             continue;
         const uint8_t *bytes = m_vram + page * 8192u;
-        for (uint32_t offset = 0; offset < 8192u; offset += 8u)
+        uint64_t lanes[4] = {content, 1u, 2u, 3u}; // side by side, as each step has to wait for the one before it
+        for (uint32_t offset = 0; offset < 8192u; offset += 32u)
         {
-            uint64_t word;
-            std::memcpy(&word, bytes + offset, sizeof(word));
-            content = mix(content, word & mask);
+            uint64_t words[4];
+            std::memcpy(words, bytes + offset, sizeof(words));
+            for (uint32_t lane = 0; lane < 4u; ++lane)
+                lanes[lane] = mix(lanes[lane], words[lane] & mask);
         }
+        content = mix(mix(mix(lanes[0], lanes[1]), lanes[2]), lanes[3]);
     }
 
     ContentEntry &stored = m_contents[content];

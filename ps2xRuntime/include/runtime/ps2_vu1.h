@@ -8,6 +8,7 @@
 
 class GS;
 class PS2Memory;
+struct VU1CompiledImage;
 
 struct VU1State
 {
@@ -67,6 +68,8 @@ public:
     const VU1State &state() const { return m_state; }
 
 private:
+    friend struct VU1CompiledPrograms; // generated, see ps2_vu1_compiled.h
+
     enum Pipeline : uint8_t
     {
         PipelineNone = 0,
@@ -193,6 +196,7 @@ private:
     uint32_t m_cachedCodeSize = 0;
     uint64_t m_cachedCodeGeneration = 0;
     bool m_decodedCodeCacheValid = false;
+    const VU1CompiledImage *m_compiled = nullptr; // set while micro memory holds its code
 
     std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{}; // ring, oldest at m_flagHead
     bool m_exactFmacOnly = false;

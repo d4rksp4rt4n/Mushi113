@@ -77,6 +77,15 @@ void GSBandedCpuBackend::runLane(uint32_t lane) const
 
 void GSBandedCpuBackend::flushRun() const
 {
+    const bool draws = std::any_of(m_run.begin(), m_run.end(), [](const Command &command)
+                                   { return std::holds_alternative<GSPrimitiveBatch>(command); });
+    if (!draws && !m_run.empty())
+    {
+        // Palette loads alone take less time than waking the workers.
+        for (uint32_t lane = 0; lane < m_lanes.size(); ++lane)
+            runLane(lane);
+        m_run.clear();
+    }
     if (!m_run.empty())
     {
         m_running.store(static_cast<uint32_t>(m_workers.size()), std::memory_order_relaxed);
@@ -124,10 +133,10 @@ void GSBandedCpuBackend::addPages(PageSet &set, uint32_t psm, uint32_t block, ui
     const uint32_t stride = std::max((std::max(bw, 1u) * 64u) / pageWidth, 1u);
     const uint32_t columns = std::max((width + pageWidth - 1u) / pageWidth, 1u);
     const uint32_t rows = std::max((height + pageHeight - 1u) / pageHeight, 1u);
-    const uint32_t first = block >> 5u;
+    const uint32_t first = (block >> 5u) & 511u;
     const uint32_t count = std::min<uint32_t>((rows - 1u) * stride + std::max(columns, stride) + ((block & 31u) != 0u ? 1u : 0u), 512u);
-    for (uint32_t page = 0; page < count; ++page)
-        set.set((first + page) & 511u);
+    const PageSet run = ~PageSet{} >> (512u - count);
+    set |= (run << first) | (run >> (512u - first)); // wraps around at the end of GS memory
 }
 
 bool GSBandedCpuBackend::updateHazards(const GSPrimitiveBatch &batch)
