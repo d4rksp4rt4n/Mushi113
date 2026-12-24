@@ -11,6 +11,7 @@
 #include <iostream>
 #include <mutex>
 
+#include "runtime/ps2_vif1_worker.h"
 #include "gs/ps2_gif_arbiter.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -322,6 +323,20 @@ public:
     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
 
+    // Runs VIF1 and GIF transfers on the worker whenever canDefer() says so; without one they run in place.
+    void setVif1Worker(Vif1Worker *worker, std::function<bool()> canDefer = [] { return true; })
+    {
+        m_vif1Worker = worker;
+        m_canDeferVif1 = std::move(canDefer);
+    }
+    Vif1Worker *vif1Worker() const { return m_vif1Worker; }
+    // Call before using anything VIF1, VU1 or the GIF may change: their registers, VU1 memory, GS state, CSR.
+    void syncVif1() const
+    {
+        if (m_vif1Worker)
+            m_vif1Worker->sync();
+    }
+
     uint8_t *getVU1Code() { return m_vu1Code; }
     const uint8_t *getVU1Code() const { return m_vu1Code; }
     uint8_t *getVU1Data() { return m_vu1Data; }
@@ -421,6 +436,10 @@ public:
     std::vector<PendingTransfer> m_pendingGifTransfers;
     std::vector<PendingTransfer> m_pendingVif0Transfers;
     std::vector<PendingTransfer> m_pendingVif1Transfers;
+    std::vector<uint8_t> takeTransferBytes(PendingTransfer &transfer);
+    void syncGsStatus(uint32_t gsRegister) const;
+    Vif1Worker *m_vif1Worker = nullptr;
+    std::function<bool()> m_canDeferVif1;
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
 

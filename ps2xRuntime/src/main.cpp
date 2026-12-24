@@ -230,6 +230,10 @@ int main(int argc, char *argv[])
             runtime.gs().setRasterBackend(std::make_unique<GSThreadedBackend>(std::make_unique<GSBandedCpuBackend>(std::min(lanes, 32u))));
         }
 
+        // VU1 gets a thread too, so it overlaps the EE. PS2X_VU1_THREAD=0 keeps it inline.
+        if (const char *vu1Thread = std::getenv("PS2X_VU1_THREAD"); !vu1Thread || std::strcmp(vu1Thread, "0") != 0)
+            runtime.startVif1Worker();
+
         if (!runtime.initialize(windowTitle.c_str()))
         {
             std::cerr << "Failed to initialize PS2 runtime" << std::endl;

@@ -1,6 +1,7 @@
 #ifndef PS2_GS_FRONTEND_H
 #define PS2_GS_FRONTEND_H
 
+#include <functional>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -129,7 +130,8 @@ public:
     bool isDebugHistoryPaused() const;
     void setDebugHistoryPaused(bool paused);
     bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
-    void latchHostPresentationFrame();
+    // finishDrawing, if given, runs after the display registers are read: it waits for what they show.
+    void latchHostPresentationFrame(const std::function<void()> &finishDrawing = {});
     bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                           uint32_t &outWidth,
                                           uint32_t &outHeight,

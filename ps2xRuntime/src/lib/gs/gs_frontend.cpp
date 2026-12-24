@@ -524,7 +524,7 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
     return request;
 }
 
-void GS::latchHostPresentationFrame()
+void GS::latchHostPresentationFrame(const std::function<void()> &finishDrawing)
 {
     GSPresentationRequest request{};
     {
@@ -538,6 +538,17 @@ void GS::latchHostPresentationFrame()
             return;
         }
         request = buildPresentationRequestUnlocked();
+    }
+    if (finishDrawing)
+    {
+        finishDrawing();
+        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+        const GSPresentationRequest drawn = buildPresentationRequestUnlocked();
+        request.contextFrames[0] = drawn.contextFrames[0];
+        request.contextFrames[1] = drawn.contextFrames[1];
+        request.preferredSource = drawn.preferredSource;
+        request.preferredDestFbp = drawn.preferredDestFbp;
+        request.hasPreferredSource = drawn.hasPreferredSource;
     }
 
     PresentationFrame frame{};

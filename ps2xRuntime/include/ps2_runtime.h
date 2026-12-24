@@ -438,9 +438,22 @@ public:
     inline const R5900Context &cpu() const { return m_cpuContext; }
 
     inline PS2Memory &memory() { return m_memory; }
+    // Moves VIF1, VU1 and the GIF to their own thread. Call before the guest starts.
+    void startVif1Worker();
+    // The game believes a transfer is over once it is queued, so the worker may be at most a frame behind: it must
+    // finish what was queued before the previous vertical blank.
+    void onVBlankStart();
+    // Latches the picture on screen once the transfers queued before now have drawn it.
+    void latchPresentationFrame();
+    [[nodiscard]] const GS &unsyncedGs() const { return m_gs; }
     inline const PS2Memory &memory() const { return m_memory; }
 
-    inline GS &gs() { return m_gs; }
+    // Waits for queued VIF1/GIF transfers first, so the GS state is what the EE expects to see.
+    inline GS &gs()
+    {
+        m_memory.syncVif1();
+        return m_gs;
+    }
     inline const GS &gs() const { return m_gs; }
     inline GifArbiter &gifArbiter() { return m_gifArbiter; }
     inline const GifArbiter &gifArbiter() const { return m_gifArbiter; }
@@ -485,6 +498,7 @@ private:
     void notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer);
     void advanceIopEeCycles(uint64_t eeCycles) noexcept;
     void resetIop();
+    R5900Context &vu1StatusContext(); // the EE context whose VU0 control registers describe VU1
 
     friend class PS2IopTransport;
     friend class EeScheduler;
@@ -503,6 +517,8 @@ private:
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
+    uint64_t m_vif1JobsAtLastVBlank = 0; // see onVBlankStart
+    std::unique_ptr<Vif1Worker> m_vif1Worker; // after everything its jobs use
     mutable std::mutex m_eeKernelStateMutex;
     std::unordered_map<int, std::vector<EeExitHandlerRegistration>> m_eeExitHandlers;
     std::unordered_map<uint32_t, uint32_t> m_eeSyscallOverrides;

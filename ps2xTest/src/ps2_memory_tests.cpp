@@ -7,6 +7,8 @@
 #include "Stubs/DMA.h"
 #include "Stubs/GS.h"
 
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -845,6 +847,53 @@ void register_ps2_memory_tests()
             mem.processVIF1Data(reinterpret_cast<const uint8_t *>(&mscntCmd), sizeof(mscntCmd));
             t.IsTrue((mem.vif1_regs.stat & (1u << 7)) == 0u, "MSCNT should toggle DBF again");
             t.Equals(mem.vif1_regs.tops, 0x30u, "DBF=0 should restore TOPS to BASE");
+        });
+
+        tc.Run("VIF1 worker keeps transfers in order and hides its delay from the EE", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            std::vector<uint32_t> seen;
+            mem.setVu1MscalCallback([&](uint32_t, uint32_t, uint32_t)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                uint32_t value = 0;
+                std::memcpy(&value, mem.getVU1Data(), sizeof(value));
+                seen.push_back(value);
+                value = ~value;
+                std::memcpy(mem.getVU1Data() + 16u, &value, sizeof(value));
+                mem.gs().csr.fetch_or(2u); // FINISH
+            });
+            bool canDefer = true;
+            Vif1Worker worker;
+            mem.setVif1Worker(&worker, [&]() { return canDefer; });
+
+            constexpr uint32_t kSource = 0x1000u;
+            const auto kick = [&](uint32_t value)
+            {
+                // UNPACK V4-32 of one vector to address 0, then MSCAL 0.
+                const uint32_t list[8] = {0u, 0u, makeVifCmd(0x6Cu, 1u, 0u), value, 0u, 0u, 0u, makeVifCmd(0x14u, 0u, 0u)};
+                std::memcpy(mem.getRDRAM() + kSource, list, sizeof(list));
+                mem.writeIORegister(0x10009010u, kSource);
+                mem.writeIORegister(0x10009020u, 2u);
+                mem.writeIORegister(0x10009000u, 0x101u);
+                std::memset(mem.getRDRAM() + kSource, 0, sizeof(list)); // the EE reuses its buffer at once
+            };
+            for (uint32_t i = 1; i <= 3u; ++i)
+                kick(i);
+            t.Equals(mem.consumeCompletedDmacCauses().size(), static_cast<size_t>(3u), "the channel completes when its data is taken");
+            t.Equals(mem.read32(0x1100C010u), ~3u, "reading VU1 memory waits for the programs");
+            t.IsTrue(seen == std::vector<uint32_t>({1u, 2u, 3u}), "transfers run in order on the data they were given");
+
+            mem.write32(0x12001000u, 2u);
+            t.Equals(mem.read32(0x12001000u) & 2u, 0u, "FINISH can be cleared");
+            kick(4u);
+            t.Equals(mem.read32(0x12001000u) & 2u, 2u, "reading CSR waits for FINISH");
+
+            canDefer = false;
+            kick(5u);
+            t.Equals(seen.back(), 5u, "a transfer that must not be deferred runs in place");
+            mem.setVif1Worker(nullptr);
         });
 
         tc.Run("VIF MSKPATH3 uses immediate bit15", [](TestCase &t)
