@@ -376,6 +376,7 @@ namespace
 
 static std::atomic<uint64_t> s_vu1RunCount{0}; // VU1 program starts, for PS2X_TICK_LOG
 static std::atomic<uint64_t> s_flipCount{0};   // frames the game has shown, for PS2X_TICK_LOG
+extern std::atomic<uint32_t> g_ps2PadReads, g_ps2PadPresses; // ps2_pad.cpp
 
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
@@ -2474,6 +2475,8 @@ void PS2Runtime::run()
         {
             std::cerr << "[tick] host=" << sampleTick << " vsync=" << m_eeScheduler->currentVSyncTick() << " vu1=" << s_vu1RunCount.load(std::memory_order_relaxed)
                       << " flips=" << s_flipCount.load(std::memory_order_relaxed)
+                      << " padreads=" << g_ps2PadReads.load(std::memory_order_relaxed)
+                      << " presses=" << g_ps2PadPresses.load(std::memory_order_relaxed)
                       << " ms=" << static_cast<uint64_t>(GetTime() * 1000.0) << std::hex
                       << " pc=0x" << m_debugPc.load(std::memory_order_relaxed)
                       << " ra=0x" << m_debugRa.load(std::memory_order_relaxed) << std::dec << std::endl;

@@ -1,5 +1,6 @@
 #include "runtime/ps2_pad.h"
 #include "ps2_host_backend.h"
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +30,9 @@ namespace
     constexpr uint16_t PAD_R2 = 0x0200u;
     constexpr uint16_t PAD_L2 = 0x0100u;
 }
+
+// For PS2X_TICK_LOG: how often the game read the pad, and how often a button went down.
+std::atomic<uint32_t> g_ps2PadReads{0}, g_ps2PadPresses{0};
 
 bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
 {
@@ -167,6 +171,11 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         if (up != down)
             data[7] = up ? 0x00u : 0xFFu;
     }
+
+    static std::atomic<uint16_t> s_lastBtns{0xFFFFu};
+    g_ps2PadReads.fetch_add(1u, std::memory_order_relaxed);
+    if ((s_lastBtns.exchange(btns, std::memory_order_relaxed) & ~btns) != 0)
+        g_ps2PadPresses.fetch_add(1u, std::memory_order_relaxed);
 
     data[2] = static_cast<uint8_t>(btns & 0xFF);
     data[3] = static_cast<uint8_t>(btns >> 8);
