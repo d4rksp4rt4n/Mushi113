@@ -92,37 +92,37 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         data[4] = static_cast<uint8_t>(128 + rx * 127);
         data[5] = static_cast<uint8_t>(128 + ry * 127);
     }
-    else
-    {
-        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
-            clearBit(PAD_UP);
-        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
-            clearBit(PAD_DOWN);
-        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
-            clearBit(PAD_LEFT);
-        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
-            clearBit(PAD_RIGHT);
-        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
-            clearBit(PAD_CROSS);
-        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
-            clearBit(PAD_CIRCLE);
-        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
-            clearBit(PAD_SQUARE);
-        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
-            clearBit(PAD_TRIANGLE);
-        if (IsKeyDown(KEY_Q))
-            clearBit(PAD_L1);
-        if (IsKeyDown(KEY_E))
-            clearBit(PAD_R1);
-        if (IsKeyDown(KEY_LEFT_SHIFT))
-            clearBit(PAD_L2);
-        if (IsKeyDown(KEY_RIGHT_SHIFT))
-            clearBit(PAD_R2);
-        if (IsKeyDown(KEY_ENTER))
-            clearBit(PAD_START);
-        if (IsKeyDown(KEY_TAB))
-            clearBit(PAD_SELECT);
-    }
+
+    // The keyboard works next to a connected gamepad.
+    const uint16_t gamepadBtns = btns;
+    if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+        clearBit(PAD_UP);
+    if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+        clearBit(PAD_DOWN);
+    if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+        clearBit(PAD_LEFT);
+    if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+        clearBit(PAD_RIGHT);
+    if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+        clearBit(PAD_CROSS);
+    if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+        clearBit(PAD_CIRCLE);
+    if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
+        clearBit(PAD_SQUARE);
+    if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
+        clearBit(PAD_TRIANGLE);
+    if (IsKeyDown(KEY_Q))
+        clearBit(PAD_L1);
+    if (IsKeyDown(KEY_E))
+        clearBit(PAD_R1);
+    if (IsKeyDown(KEY_LEFT_SHIFT))
+        clearBit(PAD_L2);
+    if (IsKeyDown(KEY_RIGHT_SHIFT))
+        clearBit(PAD_R2);
+    if (IsKeyDown(KEY_ENTER))
+        clearBit(PAD_START);
+    if (IsKeyDown(KEY_TAB))
+        clearBit(PAD_SELECT);
 
     // Debug: PS2X_AUTOPAD="seconds:mask,..." holds a PAD_* button mask (hex) from that time on,
     // e.g. "40:8,40.5:0" taps START at 40s. Lets automated runs reach in-game states.
@@ -154,12 +154,12 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         clearBit(held);
     }
 
-    // Without a real gamepad, directions also push the left stick fully: many games (Tairyou Jigoku among
+    // Directions from the keyboard also push the left stick fully: many games (Tairyou Jigoku among
     // them) use the D-pad for menus but move the character with the stick only.
-    if (!useGamepad)
     {
-        const bool left = (btns & PAD_LEFT) == 0u, right = (btns & PAD_RIGHT) == 0u;
-        const bool up = (btns & PAD_UP) == 0u, down = (btns & PAD_DOWN) == 0u;
+        const uint16_t keys = gamepadBtns & static_cast<uint16_t>(~btns); // pressed, but not on the gamepad
+        const bool left = (keys & PAD_LEFT) != 0u, right = (keys & PAD_RIGHT) != 0u;
+        const bool up = (keys & PAD_UP) != 0u, down = (keys & PAD_DOWN) != 0u;
         if (left != right)
             data[6] = left ? 0x00u : 0xFFu;
         if (up != down)
