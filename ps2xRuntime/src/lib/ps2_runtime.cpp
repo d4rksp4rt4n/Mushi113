@@ -380,6 +380,7 @@ namespace
 static std::atomic<uint64_t> s_vu1RunCount{0}; // VU1 program starts, for PS2X_TICK_LOG
 static std::atomic<uint64_t> s_flipCount{0};   // frames the game has shown, for PS2X_TICK_LOG
 extern std::atomic<uint32_t> g_ps2PadReads, g_ps2PadPresses; // ps2_pad.cpp
+extern std::atomic<uint32_t> g_gsHiresReadBacks, g_gsHiresCpuFrames; // gs_hires_backend.cpp
 
 static std::string s_dumpedFrame; // file UploadFrame has just written, for dumpHiresFrame
 
@@ -2510,6 +2511,8 @@ void PS2Runtime::run()
                       << " flips=" << s_flipCount.load(std::memory_order_relaxed)
                       << " padreads=" << g_ps2PadReads.load(std::memory_order_relaxed)
                       << " presses=" << g_ps2PadPresses.load(std::memory_order_relaxed)
+                      << " readbacks=" << g_gsHiresReadBacks.load(std::memory_order_relaxed)
+                      << " cpuframes=" << g_gsHiresCpuFrames.load(std::memory_order_relaxed)
                       << " ms=" << static_cast<uint64_t>(GetTime() * 1000.0) << std::hex
                       << " pc=0x" << m_debugPc.load(std::memory_order_relaxed)
                       << " ra=0x" << m_debugRa.load(std::memory_order_relaxed) << std::dec << std::endl;

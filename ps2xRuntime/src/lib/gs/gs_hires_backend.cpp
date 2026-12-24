@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -102,6 +103,9 @@ namespace
     }
 }
 
+// For PS2X_TICK_LOG: pictures copied back to GS memory, and frames the CPU drew along.
+std::atomic<uint32_t> g_gsHiresReadBacks{0}, g_gsHiresCpuFrames{0};
+
 struct HiresTexture
 {
     uint32_t width = 0, height = 0;
@@ -197,7 +201,12 @@ GSHiresBackend::PageSet GSHiresBackend::targetPages(const Target &target)
 void GSHiresBackend::fetch(Target &target)
 {
     if (!target.ahead)
+    {
+        if (m_frameIndex < m_cpuDrawsUntil)
+            m_cpuDrawsUntil = m_frameIndex + kCpuDrawFrames; // still needed
         return;
+    }
+    g_gsHiresReadBacks.fetch_add(1u, std::memory_order_relaxed);
     notMirrored("a picture the game read back (the CPU draws along for a while)");
     m_cpuDrawsUntil = m_frameIndex + kCpuDrawFrames;
     target.ahead = false;
@@ -227,7 +236,7 @@ void GSHiresBackend::fetch(Target &target)
 void GSHiresBackend::fetchOverlapping(const PageSet &pages)
 {
     for (auto &[fbp, target] : m_targets)
-        if (target.ahead && (target.pages & pages).any())
+        if ((target.pages & pages).any())
             fetch(target);
 }
 
@@ -708,6 +717,8 @@ PresentationFrame GSHiresBackend::Present(const GSPresentationRequest &request)
     m_lastTargetValid = false;
     queueFrame();
 
+    if (m_frameIndex < m_cpuDrawsUntil)
+        g_gsHiresCpuFrames.fetch_add(1u, std::memory_order_relaxed);
     ++m_frameIndex;
     if (m_frameIndex % 60u == 0u)
     {
