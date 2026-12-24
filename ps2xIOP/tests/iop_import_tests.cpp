@@ -9,7 +9,9 @@
 #include "emulator/services/iop_rpc.h"
 #include "ps2x/iop/iop_host.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -327,6 +329,46 @@ namespace
                expect(executor.lastGp == 0x89AB0u, "timer callback lost the registering module GP") &&
                expect(timrman.nextEventCycle(1000u) == 300u, "timer callback return did not rearm compare");
     }
+    // A wakeup left over from a thread's previous run must not cut short its next SleepThread.
+    bool testThreadRestartForgetsWakeups()
+    {
+        IopMemory memory;
+        IopKernel kernel(memory);
+        kernel.reset();
+
+        constexpr uint32_t descriptor = 0x2000u;
+        memory.write32(descriptor + 8u, 0x3000u);  // entry
+        memory.write32(descriptor + 12u, 0x200u);  // stack size
+        memory.write32(descriptor + 16u, 0x20u);   // priority
+        const auto call = [&](uint16_t ordinal, uint32_t a0)
+        {
+            IopCpuState cpu{};
+            cpu.gpr[4] = a0;
+            return kernel.dispatchThreadImport(ordinal, cpu, 0u) ? static_cast<int32_t>(cpu.gpr[2]) : -9999;
+        };
+
+        const int32_t id = call(4u, descriptor);
+        if (!expect(id > 0 && call(6u, id) == 0, "thread did not start") ||
+            !expect(call(6u, id) == -414, "StartThread accepted a thread that is not dormant"))
+            return false;
+        IopThread *thread = kernel.beginNextReady(0u);
+        if (!expect(thread != nullptr, "started thread is not ready") ||
+            !expect(call(25u, id) == 0, "WakeupThread failed on a running thread"))
+            return false;
+        (void)kernel.dispatchThreadImport(8u, thread->cpu, 0u); // ExitThread
+        kernel.endTimeslice(*thread, 0u);
+
+        if (!expect(call(25u, id) == -413, "WakeupThread accepted a dormant thread") ||
+            !expect(call(6u, id) == 0, "thread did not restart"))
+            return false;
+        thread = kernel.beginNextReady(0u);
+        if (!expect(thread != nullptr, "restarted thread is not ready"))
+            return false;
+        (void)kernel.dispatchThreadImport(24u, thread->cpu, 0u); // SleepThread
+        kernel.endTimeslice(*thread, 0u);
+        return expect(kernel.beginNextReady(0u) == nullptr, "SleepThread used up a wakeup from before the restart");
+    }
+
     bool testMessageBoxes()
     {
         IopMemory memory;
@@ -416,6 +458,83 @@ namespace
         spu.write16(kKoffLo, 0x2u, later);
         return expect(read(kEnvx1, later + 100ull * kBlock) == 0u, "key-off should release the voice");
     }
+
+    // A finished one-shot voice is silent but keeps walking through memory from its loop address:
+    // streaming drivers wait for the interrupt it raises there.
+    bool testSpu2FinishedVoiceStillInterrupts()
+    {
+        IopSpu2 spu;
+        constexpr uint32_t kBlock = 28u * IopSpu2::kCyclesPerSample;
+        const uint8_t oneShot[16] = {0x00u, 0x01u}; // END without REPEAT
+        spu.write16(0x1AAu, 0x1000u, 0u);
+        spu.dmaWrite(0u, oneShot, sizeof(oneShot), 0u);
+        spu.write16(0x19Eu, 0x0008u, 0u); // IRQA: right after where the unused voices are
+        spu.write16(0x19Au, 0xC040u, 0u);
+        spu.run(10ull * kBlock);
+        if (!expect(!spu.takeInterrupt(), "a voice that was never keyed on should not interrupt"))
+            return false;
+
+        const uint64_t start = 10ull * kBlock;
+        spu.write16(0x19Eu, 0x1108u, start);
+        spu.write16(0x004u, 0x1000u, start); // pitch
+        spu.write16(0x1C2u, 0x1000u, start); // SSA low
+        spu.write16(0x1A0u, 0x0001u, start); // key on
+        spu.write16(0x1C6u, 0x1100u, start); // LSAX low
+        spu.run(start + 5ull * kBlock);
+        uint16_t envelope = 0xFFFFu;
+        return expect(spu.takeInterrupt(), "a finished voice should still reach IRQA") &&
+               expect(spu.read16(0x00Au, start + 5ull * kBlock, envelope) && envelope == 0u, "a finished voice should stay silent");
+    }
+
+    bool testSpu2ReverbDiesAway()
+    {
+        IopSpu2 spu;
+        const uint8_t noise[16] = {0x00u, 0x07u, 0x47u, 0xB1u, 0x3Cu, 0xE5u, 0x72u, 0x9Au, 0x04u, 0xD6u, 0x58u, 0x2Bu, 0xC3u, 0x6Fu, 0x81u, 0x1Du};
+        spu.write16(0x1AAu, 0x1000u, 0u);
+        spu.dmaWrite(0u, noise, sizeof(noise), 0u);
+
+        // "Studio large" on core 1, buffer 0xFC810..0xFFFFF.
+        const uint32_t addresses[23] = {0xFC810u, 0x00E3u * 4u, 0x00A9u * 4u, 0x0DFBu * 4u, 0x0B58u * 4u, 0x0D09u * 4u, 0x0A3Cu * 4u, 0x0BD9u * 4u,
+                                        0x0973u * 4u, 0x0B59u * 4u, 0x08DAu * 4u, 0x08D9u * 4u, 0x05E9u * 4u, 0x07ECu * 4u, 0x04B0u * 4u, 0x06EFu * 4u,
+                                        0x03D2u * 4u, 0x05EAu * 4u, 0x031Du * 4u, 0x031Cu * 4u, 0x0238u * 4u, 0x0154u * 4u, 0x00AAu * 4u};
+        const uint16_t volumes[10] = {0x6F60u, 0x4FA8u, 0xBCE0u, 0x4510u, 0xBEF0u, 0xA680u, 0x5680u, 0x52C0u, 0x8000u, 0x8000u};
+        for (uint32_t i = 0; i < 23u; ++i)
+        {
+            spu.write16(0x6E0u + i * 4u, static_cast<uint16_t>(addresses[i] >> 16u), 0u);
+            spu.write16(0x6E2u + i * 4u, static_cast<uint16_t>(addresses[i]), 0u);
+        }
+        spu.write16(0x73Cu, 0x000Fu, 0u); // EEA
+        for (uint32_t i = 0; i < 10u; ++i)
+            spu.write16(0x79Cu + i * 2u, volumes[i], 0u);
+        for (uint32_t reg : {0x400u, 0x402u, 0x788u, 0x78Au, 0x78Cu, 0x78Eu})
+            spu.write16(reg, 0x3FFFu, 0u); // voice, master and effect volume
+        spu.write16(0x404u, 0x1000u, 0u);
+        spu.write16(0x406u, 0x000Fu, 0u);
+        spu.write16(0x5C2u, 0x1000u, 0u);
+        for (uint32_t reg : {0x58Cu, 0x594u})
+            spu.write16(reg, 0x0001u, 0u); // VMIXEL, VMIXER
+        spu.write16(0x598u, 0x0FF0u, 0u);
+        spu.write16(0x59Au, 0xC080u, 0u); // effects on
+        spu.write16(0x5A0u, 0x0001u, 0u);
+
+        const auto peak = [&](uint64_t from, uint64_t to)
+        {
+            spu.output().clear();
+            for (uint64_t at = from; at < to; at += 4800u)
+                spu.run((at + 4800u) * IopSpu2::kCyclesPerSample);
+            int highest = 0;
+            for (const int16_t sample : spu.output())
+                highest = std::max(highest, std::abs(static_cast<int>(sample)));
+            return highest;
+        };
+        const int playing = peak(0u, 24000u);
+        spu.write16(0x5A4u, 0x0001u, 24000u * IopSpu2::kCyclesPerSample); // key off
+        (void)peak(24000u, 6u * 48000u);
+        const int after = peak(6u * 48000u, 7u * 48000u);
+        return expect(playing > 500, "the reverb should be audible while the voice plays") &&
+               expect(after < 16, "the reverb should die away after the voice stops");
+    }
+
     bool testSpu2OutputAndInterrupt()
     {
         IopSpu2 spu;
@@ -469,8 +588,9 @@ namespace
 int main()
 {
     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdSearchFile() ||
-        !testTimrmanPeriodicCallback() || !testMessageBoxes() ||
-        !testHeapFallsBackBelowHeapBase() || !testSpu2VoiceStatus() || !testSpu2OutputAndInterrupt())
+        !testTimrmanPeriodicCallback() || !testThreadRestartForgetsWakeups() || !testMessageBoxes() ||
+        !testHeapFallsBackBelowHeapBase() || !testSpu2VoiceStatus() ||
+        !testSpu2OutputAndInterrupt() || !testSpu2ReverbDiesAway() || !testSpu2FinishedVoiceStillInterrupts())
         return 1;
     std::cout << "ps2xIOP import tests passed\n";
     return 0;

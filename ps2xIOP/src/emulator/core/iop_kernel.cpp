@@ -93,6 +93,13 @@ namespace ps2x::iop::detail
                 return true;
             }
             IopThread &thread = it->second;
+            if (thread.state != IopThreadState::Dormant)
+            {
+                setV0(-414); // KE_NOT_DORMANT
+                return true;
+            }
+            thread.priority = thread.initialPriority;
+            thread.wakeupCount = 0; // else a late wakeup from the previous run ends the first SleepThread
             thread.cpu = {};
             thread.cpu.pc = thread.entry;
             thread.cpu.gpr[4] = cpu.gpr[5];
@@ -202,6 +209,11 @@ namespace ps2x::iop::detail
             if (it == m_threads.end())
             {
                 setV0(-1);
+                return true;
+            }
+            if (it->second.state == IopThreadState::Dormant)
+            {
+                setV0(-413); // KE_DORMANT
                 return true;
             }
             if (it->second.state == IopThreadState::Sleep)

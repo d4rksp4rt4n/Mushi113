@@ -34,7 +34,6 @@ namespace ps2x::iop::detail
 
         // True once per raised interrupt (IOP interrupt 9).
         [[nodiscard]] bool takeInterrupt() noexcept;
-        [[nodiscard]] bool interruptEnabled() const noexcept { return m_cores[0].irqEnabled() || m_cores[1].irqEnabled(); }
         // Interleaved stereo generated so far; the caller clears it.
         [[nodiscard]] std::vector<int16_t> &output() noexcept { return m_output; }
 
@@ -54,6 +53,7 @@ namespace ps2x::iop::detail
         {
             Phase phase = Phase::Off;
             uint8_t flags = 0u;       // of the current ADPCM block
+            bool started = false;     // keyed on since the reset: from then on it never stops reading memory
             bool loopWritten = false; // LSAX was written after key-on: loop-start flags no longer move it
             uint16_t pitch = 0x1000u;
             uint16_t adsr1 = 0u;
@@ -70,7 +70,7 @@ namespace ps2x::iop::detail
 
         struct Reverb
         {
-            std::array<uint16_t, 44> address{}; // 0x2E0..0x336: hi/lo pairs
+            std::array<uint16_t, 46> address{}; // 0x2E0..0x33A: hi/lo pairs
             std::array<int16_t, 10> volume{};   // IIR, COMB1-4, WALL, APF1-2, IN_L, IN_R
             uint16_t endHigh = 0u;
             uint32_t cursor = 0u;
@@ -103,6 +103,7 @@ namespace ps2x::iop::detail
         void setRam16(uint32_t word, int16_t value);
         void touch(uint32_t firstWord, uint32_t words); // raises the interrupt if IRQA is in the range
         void loadBlock(Voice &voice);
+        void advance(Core &core, uint32_t index);
         static void stepEnvelope(Voice &voice);
         [[nodiscard]] int32_t stepVoice(Core &core, uint32_t index);
         void stepReverb(Core &core);

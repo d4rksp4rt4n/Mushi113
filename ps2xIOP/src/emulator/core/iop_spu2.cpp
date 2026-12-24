@@ -138,6 +138,8 @@ namespace ps2x::iop::detail
         voice.flags = block[1];
         if ((voice.flags & kFlagLoopStart) != 0u && !voice.loopWritten)
             voice.loop = voice.position;
+        if (voice.phase == Phase::Off)
+            return; // silent: only where it reads matters
 
         const uint32_t shift = std::min<uint32_t>(block[0] & 0xFu, 12u);
         const int32_t *filter = kFilter[(block[0] >> 4u) & 7u];
@@ -233,29 +235,32 @@ namespace ps2x::iop::detail
         const int64_t curve = ((((static_cast<int64_t>(a) * t) >> 12) + b) * t >> 12) + c;
         const int32_t sample = clamp16(s[1] + static_cast<int32_t>((curve * t) >> 13));
         const int32_t result = scale(sample, voice.envelope);
-
-        voice.fraction += voice.pitch;
-        if (voice.fraction >= (kBlockSamples << 12u))
-        {
-            voice.fraction -= kBlockSamples << 12u;
-            if ((voice.flags & kFlagEnd) != 0u)
-            {
-                core.endx |= 1u << index;
-                voice.position = voice.loop;
-                if ((voice.flags & kFlagRepeat) == 0u)
-                {
-                    voice.phase = Phase::Off; // one-shot sample finished: hardware mutes the voice
-                    voice.envelope = 0;
-                    return result;
-                }
-            }
-            else
-            {
-                voice.position = (voice.position + kBlockWords) & kWordMask;
-            }
-            loadBlock(voice);
-        }
+        advance(core, index);
         return result;
+    }
+
+    void IopSpu2::advance(Core &core, uint32_t index)
+    {
+        Voice &voice = core.voices[index];
+        voice.fraction += voice.pitch;
+        if (voice.fraction < (kBlockSamples << 12u))
+            return;
+        voice.fraction -= kBlockSamples << 12u;
+        if ((voice.flags & kFlagEnd) != 0u)
+        {
+            core.endx |= 1u << index;
+            voice.position = voice.loop;
+            if ((voice.flags & kFlagRepeat) == 0u)
+            {
+                voice.phase = Phase::Off; // one-shot sample finished: hardware mutes the voice
+                voice.envelope = 0;
+            }
+        }
+        else
+        {
+            voice.position = (voice.position + kBlockWords) & kWordMask;
+        }
+        loadBlock(voice);
     }
 
     // Runs at 24 kHz: one step per two output samples.
@@ -320,7 +325,12 @@ namespace ps2x::iop::detail
         {
             Voice &voice = core.voices[i];
             if (voice.phase == Phase::Off)
+            {
+                // A silent voice still reads memory, and streaming drivers wait for the interrupt it raises.
+                if (voice.started)
+                    advance(core, i);
                 continue;
+            }
             const int32_t sample = stepVoice(core, i);
             for (uint32_t side = 0; side < 2u; ++side)
             {
@@ -496,7 +506,8 @@ namespace ps2x::iop::detail
                 }
                 voice.phase = Phase::Attack;
                 voice.envelope = 0;
-                voice.position = voice.start & ~(kBlockWords - 1u);
+                voice.started = true;
+                voice.position = voice.loop = voice.start & ~(kBlockWords - 1u);
                 voice.fraction = 0u;
                 voice.loopWritten = false;
                 voice.samples = {};
