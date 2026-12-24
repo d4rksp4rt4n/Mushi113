@@ -24,6 +24,7 @@
 #include <chrono>
 #include <atomic>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <sstream>
 
@@ -2450,14 +2451,20 @@ void PS2Runtime::run()
             static const char *s_dumpVu = std::getenv("PS2X_DUMP_VU");
             if (s_dumpVu)
             {
-                const std::pair<const char *, const uint8_t *> parts[] = {{"vu1", m_memory.getVU1Data()}, {"spr", m_memory.getScratchpad()}};
-                for (const auto &[name, data] : parts)
+                // Every 600th sample tick (~10 s) also saves all of EE RAM (32 MB), for diffing against an emulator save state.
+                const std::tuple<const char *, const uint8_t *, size_t> parts[] = {
+                    {"vu1", m_memory.getVU1Data(), 16u * 1024u},
+                    {"spr", m_memory.getScratchpad(), 16u * 1024u},
+                    {"ee", m_memory.getRDRAM(), (sampleTick % 600u) == 0u ? size_t{PS2_RAM_SIZE} : size_t{0}}};
+                for (const auto &[name, data, bytes] : parts)
                 {
+                    if (bytes == 0u)
+                        continue;
                     char path[512];
                     std::snprintf(path, sizeof(path), "%s/t%06llu_%s.bin", s_dumpVu, static_cast<unsigned long long>(sampleTick), name);
                     if (FILE *fp = std::fopen(path, "wb"))
                     {
-                        std::fwrite(data, 1, 16 * 1024, fp);
+                        std::fwrite(data, 1, bytes, fp);
                         std::fclose(fp);
                     }
                 }

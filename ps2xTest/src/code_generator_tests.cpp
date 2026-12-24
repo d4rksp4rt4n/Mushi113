@@ -1683,6 +1683,39 @@ void register_code_generator_tests()
                      "backward internal branch should still re-enter the in-function label when it keeps the current slice");
         });
 
+        tc.Run("sign branches test the full 64-bit register", [](TestCase &t) {
+            // A positive 64-bit value with bit 31 set must not look negative (libgcc's soft-double adder relies on it).
+            struct Case { uint32_t opcode; uint8_t rt; const char *condition; };
+            const Case cases[] = {
+                {OPCODE_REGIMM, REGIMM_BLTZ, "GPR_S64(ctx, 3) < 0"},
+                {OPCODE_REGIMM, REGIMM_BLTZL, "GPR_S64(ctx, 3) < 0"},
+                {OPCODE_REGIMM, REGIMM_BGEZ, "GPR_S64(ctx, 3) >= 0"},
+                {OPCODE_BLEZ, 0, "GPR_S64(ctx, 3) <= 0"},
+                {OPCODE_BGTZ, 0, "GPR_S64(ctx, 3) > 0"}};
+            for (const Case &c : cases)
+            {
+                Function func;
+                func.name = "sign_branch";
+                func.start = 0x1200;
+                func.end = 0x1210;
+                func.isRecompiled = true;
+                func.isStub = false;
+
+                Instruction br{};
+                br.address = 0x1200;
+                br.opcode = c.opcode;
+                br.rs = 3;
+                br.rt = c.rt;
+                br.simmediate = 1;
+                br.isBranch = true;
+                br.hasDelaySlot = true;
+
+                CodeGenerator gen({}, {});
+                const std::string generated = gen.generateFunction(func, {br, makeNop(0x1204), makeNop(0x1208)}, false);
+                t.IsTrue(generated.find(c.condition) != std::string::npos, std::string("expected condition: ") + c.condition);
+            }
+        });
+
         tc.Run("branch-likely places delay slot only in taken path", [](TestCase &t) {
             Function func;
             func.name = "branch_likely";
