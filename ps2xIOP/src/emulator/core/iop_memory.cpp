@@ -288,7 +288,8 @@ namespace ps2x::iop::detail
                 source = physicalAddress(current->second);
             const uint64_t bytes = transferWords * 4u;
             if (source < RamSize && bytes <= RamSize - source)
-                m_spu2.dmaWrite(secondCore ? 1u : 0u, m_ram.data() + source, static_cast<size_t>(bytes));
+                m_spu2.dmaWrite(secondCore ? 1u : 0u, m_ram.data() + source, static_cast<size_t>(bytes),
+                                m_cycleSource ? *m_cycleSource : 0u);
         }
         m_dmaStart = DmaStart{
             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,

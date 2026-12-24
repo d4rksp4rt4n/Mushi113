@@ -244,6 +244,11 @@ void PS2IopHostAdapter::freeGuest(uint32_t address)
     m_runtime.guestFree(address);
 }
 
+void PS2IopHostAdapter::audioOutput(const int16_t *samples, size_t frames)
+{
+    m_runtime.audioBackend().streamOutput(samples, frames);
+}
+
 void PS2IopHostAdapter::audioCommand(uint32_t sid,
                                      uint32_t function,
                                      ps2x::iop::GuestBuffer send,

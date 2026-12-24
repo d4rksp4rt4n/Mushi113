@@ -388,7 +388,7 @@ namespace
         samples[4 * 16 + 1] = 0x03u;
         spu.write16(0x1A8u, 0u, 0u);      // TSA high
         spu.write16(0x1AAu, 0x1000u, 0u); // TSA low: word address 0x1000
-        spu.dmaWrite(0u, samples, sizeof(samples));
+        spu.dmaWrite(0u, samples, sizeof(samples), 0u);
 
         spu.write16(0x004u, 0x1000u, 0u);       // voice 0 pitch
         spu.write16(0x1C2u, 0x1000u, 0u);       // voice 0 SSA low
@@ -416,13 +416,61 @@ namespace
         spu.write16(kKoffLo, 0x2u, later);
         return expect(read(kEnvx1, later + 100ull * kBlock) == 0u, "key-off should release the voice");
     }
+    bool testSpu2OutputAndInterrupt()
+    {
+        IopSpu2 spu;
+        // Two looping blocks of a constant: shift 0, filter 0, every nibble 4 = 0x4000.
+        uint8_t samples[2 * 16];
+        std::fill(std::begin(samples), std::end(samples), uint8_t{0x44u});
+        samples[0] = samples[16] = 0x00u;
+        samples[1] = 0x04u;  // loop start
+        samples[17] = 0x03u; // end, repeat
+        spu.write16(0x1AAu, 0x1000u, 0u);
+        spu.dmaWrite(0u, samples, sizeof(samples), 0u);
+
+        // Voice 0 of core 0, left only, through core 1's external input at half volume.
+        spu.write16(0x000u, 0x3FFFu, 0u);
+        spu.write16(0x004u, 0x1000u, 0u);
+        spu.write16(0x006u, 0x000Fu, 0u); // fastest attack, sustain at full level
+        spu.write16(0x1C2u, 0x1000u, 0u);
+        for (uint32_t reg : {0x188u, 0x190u})
+            spu.write16(reg, 0x0001u, 0u); // VMIXL, VMIXR
+        spu.write16(0x198u, 0x0FF0u, 0u);
+        spu.write16(0x598u, 0x0FFCu, 0u);
+        for (uint32_t reg : {0x760u, 0x762u, 0x788u, 0x78Au})
+            spu.write16(reg, 0x3FFFu, 0u);
+        spu.write16(0x790u, 0x4000u, 0u);
+        spu.write16(0x792u, 0x4000u, 0u);
+        spu.write16(0x59Au, 0xC000u, 0u);
+        // Interrupt when the second block is reached, 28 samples after key-on.
+        spu.write16(0x19Eu, 0x1008u, 0u);
+        spu.write16(0x19Au, 0xC040u, 0u);
+        spu.write16(0x1A0u, 0x0001u, 0u);
+
+        constexpr uint64_t kSample = IopSpu2::kCyclesPerSample;
+        spu.run(20u * kSample);
+        if (!expect(!spu.takeInterrupt(), "IRQA should not fire before the voice gets there"))
+            return false;
+        spu.run(400u * kSample);
+        uint16_t info = 0u;
+        if (!expect(spu.takeInterrupt() && !spu.takeInterrupt(), "IRQA should fire once") ||
+            !expect(spu.read16(0x7C2u, 400u * kSample, info) && info == 4u, "IRQINFO should name core 0"))
+            return false;
+        spu.write16(0x19Au, 0xC000u, 400u * kSample);
+        if (!expect(spu.read16(0x7C2u, 400u * kSample, info) && info == 0u, "disabling the interrupt should acknowledge it") ||
+            !expect(spu.output().size() == 800u, "one stereo frame should come out every 768 cycles"))
+            return false;
+        const int left = spu.output()[798], right = spu.output()[799];
+        return expect(left > 0x1F00 && left <= 0x2000, "0x4000 through a half volume should come out as 0x2000") &&
+               expect(right == 0, "a muted side should stay silent");
+    }
 }
 
 int main()
 {
     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdSearchFile() ||
         !testTimrmanPeriodicCallback() || !testMessageBoxes() ||
-        !testHeapFallsBackBelowHeapBase() || !testSpu2VoiceStatus())
+        !testHeapFallsBackBelowHeapBase() || !testSpu2VoiceStatus() || !testSpu2OutputAndInterrupt())
         return 1;
     std::cout << "ps2xIOP import tests passed\n";
     return 0;

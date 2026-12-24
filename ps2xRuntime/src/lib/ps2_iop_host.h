@@ -61,6 +61,8 @@ public:
                       ps2x::iop::GuestBuffer send,
                       ps2x::iop::GuestBuffer receive) override;
 
+    void audioOutput(const int16_t *samples, size_t frames) override;
+
     std::string hostPath(ps2x::iop::HostPathKind kind) const override;
     std::string translateGuestPath(std::string_view path) const override;
     uint64_t openHostFile(std::string_view path) override;

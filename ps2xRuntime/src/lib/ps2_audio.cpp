@@ -1,6 +1,10 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_host_backend.h"
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -67,6 +71,100 @@ namespace ps2_vag
 {
     bool decode(const uint8_t *data, uint32_t sizeBytes,
                 std::vector<int16_t> &outPcm, uint32_t &outSampleRate);
+}
+
+namespace
+{
+    // SPU2 samples on their way to the sound card. The emulated clock and the card's drift apart and the
+    // emulator delivers in bursts, so the card reads slightly faster or slower to keep the fill level.
+    class StreamQueue
+    {
+    public:
+        void push(const int16_t *samples, size_t frames)
+        {
+            const uint64_t write = m_write.load(std::memory_order_relaxed);
+            const uint64_t space = kFrames - 4u - std::min<uint64_t>(kFrames - 4u, write - m_read.load(std::memory_order_acquire));
+            frames = std::min<size_t>(frames, static_cast<size_t>(space)); // full: nothing is reading, drop
+            for (size_t i = 0; i < frames * 2u; ++i)
+                m_samples[(write * 2u + i) % m_samples.size()] = samples[i];
+            m_write.store(write + frames, std::memory_order_release);
+        }
+
+        void pull(int16_t *out, size_t frames)
+        {
+            const uint64_t write = m_write.load(std::memory_order_acquire);
+            uint64_t read = m_read.load(std::memory_order_relaxed);
+            if (!m_running && write - read >= kTarget)
+                m_running = true;
+            if (write - read > kLimit) // far behind, e.g. after the window was dragged
+                read = write - kTarget;
+
+            const double error = (static_cast<double>(write - read) - kTarget) / kTarget;
+            const double step = 1.0 + std::clamp(error, -1.0, 1.0) * 0.01;
+            for (size_t i = 0; i < frames; ++i)
+            {
+                if (m_running && write - read < 2u)
+                    m_running = false; // ran dry: refill before playing on
+                for (size_t side = 0; side < 2u; ++side)
+                {
+                    if (m_running)
+                    {
+                        const double a = m_samples[(read * 2u + side) % m_samples.size()];
+                        const double b = m_samples[(read * 2u + 2u + side) % m_samples.size()];
+                        m_last[side] = a + (b - a) * m_phase;
+                    }
+                    else
+                    {
+                        m_last[side] *= 0.99; // fade out instead of clicking
+                    }
+                    out[i * 2u + side] = static_cast<int16_t>(m_last[side]);
+                }
+                if (!m_running)
+                    continue;
+                m_phase += step;
+                const uint64_t whole = static_cast<uint64_t>(m_phase);
+                read += whole;
+                m_phase -= static_cast<double>(whole);
+            }
+            m_read.store(read, std::memory_order_release);
+        }
+
+    private:
+        static constexpr uint64_t kFrames = 16384u;
+        static constexpr uint64_t kTarget = 2880u; // 60 ms
+        static constexpr uint64_t kLimit = 9600u;  // 200 ms
+        std::vector<int16_t> m_samples = std::vector<int16_t>(kFrames * 2u);
+        std::atomic<uint64_t> m_write{0};
+        std::atomic<uint64_t> m_read{0};
+        bool m_running = false; // the rest belongs to the audio thread
+        double m_phase = 0.0;
+        double m_last[2]{};
+    };
+
+    StreamQueue s_streamQueue; // raylib's callback has no user pointer
+}
+
+void PS2AudioBackend::streamOutput(const int16_t *samples, size_t frames)
+{
+    // Debug: PS2X_DUMP_AUDIO=<file> saves everything as raw 48 kHz 16-bit stereo.
+    static std::FILE *s_dump = std::getenv("PS2X_DUMP_AUDIO") ? std::fopen(std::getenv("PS2X_DUMP_AUDIO"), "wb") : nullptr;
+    if (s_dump)
+        std::fwrite(samples, 4u, frames, s_dump);
+    s_streamQueue.push(samples, frames);
+}
+
+void PS2AudioBackend::setAudioReady(bool ready)
+{
+#if !defined(PLATFORM_VITA)
+    if (ready && !m_audioReady)
+    {
+        const AudioStream stream = LoadAudioStream(48000u, 16u, 2u);
+        SetAudioStreamCallback(stream, [](void *buffer, unsigned int frames)
+                               { s_streamQueue.pull(static_cast<int16_t *>(buffer), frames); });
+        PlayAudioStream(stream); // lives until CloseAudioDevice
+    }
+#endif
+    m_audioReady = ready;
 }
 
 struct PS2AudioBackend::Impl

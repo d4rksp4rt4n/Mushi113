@@ -23,7 +23,10 @@ public:
               uint32_t voiceIndex = 0xFFFFFFFFu);
     void stop(uint32_t voiceId);
     void stopAll();
-    void setAudioReady(bool ready) { m_audioReady = ready; }
+    void setAudioReady(bool ready);
+
+    // Plays the SPU2 output: 48 kHz interleaved stereo, from any thread.
+    void streamOutput(const int16_t *samples, size_t frames);
 
 private:
     struct DecodedSample

@@ -567,6 +567,10 @@ namespace ps2x::iop::detail
                 const uint64_t target = totalCycles + cycles;
                 while (totalCycles < target)
                 {
+                    IopSpu2 &spu = memory.spu2();
+                    spu.run(totalCycles);
+                    if (spu.takeInterrupt())
+                        pendingDmaInterrupts[kSpu2Irq] = totalCycles;
                     servicePendingDmaInterrupts();
                     servicePendingGuestCallbacks();
                     timrman.serviceDue(totalCycles, *this);
@@ -579,6 +583,8 @@ namespace ps2x::iop::detail
                         if (!pendingGuestCallbacks.empty())
                             nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
                         nextWake = timrman.nextEventCycle(nextWake);
+                        if (spu.interruptEnabled()) // do not sleep past one
+                            nextWake = std::min(nextWake, totalCycles + 28u * IopSpu2::kCyclesPerSample);
                         totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
                         continue;
                     }
@@ -587,6 +593,11 @@ namespace ps2x::iop::detail
                     kernel.endTimeslice(*next, kThreadReturnSentinel);
                     if (totalCycles == before)
                         ++totalCycles;
+                }
+                if (auto &audio = memory.spu2().output(); audio.size() >= 2u * 128u)
+                {
+                    host.audioOutput(audio.data(), audio.size() / 2u);
+                    audio.clear();
                 }
             }
             catch (...)
