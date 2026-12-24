@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_threaded_backend.h"
 #include "runtime/gs/gs_banded_backend.h"
+#include "runtime/gs/gs_hires_backend.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
 #include "ps2_debug_panel.h"
 #endif
@@ -227,7 +228,10 @@ int main(int argc, char *argv[])
             const char *lanesText = std::getenv("PS2X_GS_LANES");
             const uint32_t lanes = lanesText ? static_cast<uint32_t>(std::strtoul(lanesText, nullptr, 10))
                                              : std::clamp(std::thread::hardware_concurrency() / 3u, 1u, 8u);
-            runtime.gs().setRasterBackend(std::make_unique<GSThreadedBackend>(std::make_unique<GSBandedCpuBackend>(std::min(lanes, 32u))));
+            std::unique_ptr<GSRasterBackend> backend = std::make_unique<GSBandedCpuBackend>(std::min(lanes, 32u));
+            if (GSHiresBackend::Scale() != 0u)
+                backend = std::make_unique<GSHiresBackend>(std::move(backend));
+            runtime.gs().setRasterBackend(std::make_unique<GSThreadedBackend>(std::move(backend)));
         }
 
         // VU1 gets a thread too, so it overlaps the EE. PS2X_VU1_THREAD=0 keeps it inline.

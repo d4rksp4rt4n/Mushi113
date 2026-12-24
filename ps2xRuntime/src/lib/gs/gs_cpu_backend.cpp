@@ -1064,6 +1064,37 @@ uint32_t GSCpuBackend::LookupCLUT(const GSDrawState &state,
     return 0xFFFF00FFu;
 }
 
+void GSCpuBackend::DecodePalette(const GSDrawState &state, std::array<uint32_t, 256> &out)
+{
+    const GSTex0Reg &tex = state.context.tex0;
+    for (uint32_t i = 0; i < 256u; ++i)
+        out[i] = LookupCLUT(state, static_cast<uint8_t>(i), tex.cpsm, tex.csm, tex.csa, tex.psm);
+}
+
+void GSCpuBackend::DecodeTexture(const GSDrawState &state, uint32_t width, uint32_t height, uint32_t *out)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_texturePageCache.Invalidate();
+    const GSTex0Reg &tex = state.context.tex0;
+    const bool indexed = isFourBitIndexedPsm(tex.psm) || isEightBitIndexedPsm(tex.psm);
+    std::array<uint32_t, 256> palette{};
+    if (indexed)
+        DecodePalette(state, palette);
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            const uint32_t raw = ReadTextureVramUnlocked(tex.psm, tex.tbp0, tex.tbw, x, y);
+            uint32_t texel = 0u;
+            if (indexed)
+                texel = palette[raw & 0xFFu];
+            else if (bitsPerPixel(tex.psm) == 16)
+                texel = applyTexa(state.texa, GS_PSM_CT16, Rgba5551ToRgba8888(static_cast<u16>(raw)));
+            else
+                texel = applyTexa(state.texa, tex.psm == GS_PSM_Z24 ? GS_PSM_CT24 : tex.psm == GS_PSM_Z32 ? GS_PSM_CT32 : tex.psm, raw);
+            *out++ = texel;
+        }
+}
+
 uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t, float q, uint16_t u, uint16_t v)
 {
     const auto &ctx = state.context;
@@ -1868,6 +1899,35 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
     thread_local std::vector<uint8_t> snapshot;
     SnapshotVram(snapshot);
     return PresentSnapshot(snapshot, request);
+}
+
+PresentationFrame GSCpuBackend::DescribePresentation(const GSPresentationRequest &request, uint32_t &originX, uint32_t &originY)
+{
+    PresentationFrame result{};
+    const GSPmodeState pmode = decodePmode(request.pmode);
+    const GSSmode2State smode2 = decodeSMode2(request.smode2);
+    if (smode2.interlaced && !smode2.frameMode)
+        return result;
+    const GSFrameReg frame1 = decodeDisplayFrame(request.dispfb1), frame2 = decodeDisplayFrame(request.dispfb2);
+    const bool valid1 = pmode.enableCrt1 && hasDisplaySetup(request.display1, frame1);
+    const bool valid2 = pmode.enableCrt2 && hasDisplaySetup(request.display2, frame2);
+    if (!valid1 && !valid2)
+        return result;
+    if (valid1 && valid2)
+    {
+        if (request.dispfb1 != request.dispfb2 || request.display1 != request.display2 || pmode.slbg)
+            return result;
+    }
+    else if (request.hasPreferredSource && request.preferredDestFbp == (valid1 ? frame1 : frame2).fbp)
+        return result;
+    const uint64_t dispfb = valid1 ? request.dispfb1 : request.dispfb2;
+    const GSDisplayReadOrigin origin = decodeDisplayReadOrigin(dispfb);
+    originX = origin.x;
+    originY = origin.y;
+    decodeDisplaySize(valid1 ? request.display1 : request.display2, result.width, result.height);
+    result.displayFbp = result.sourceFbp = (valid1 ? frame1 : frame2).fbp;
+    result.pixels.assign(kHostFrameWidth * kHostFrameHeight * 4u, 0u);
+    return result;
 }
 
 PresentationFrame GSCpuBackend::PresentSnapshot(std::vector<uint8_t> &snapshot, const GSPresentationRequest &request)

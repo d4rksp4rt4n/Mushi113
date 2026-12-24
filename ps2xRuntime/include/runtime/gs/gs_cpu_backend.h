@@ -18,6 +18,12 @@ public:
         m_bandIndex = index;
         m_bandCount = count;
     }
+    // The 256 colours an indexed texture can have, after TEXA. Only for indexed formats.
+    void DecodePalette(const GSDrawState &state, std::array<uint32_t, 256> &out);
+    // The top left width x height texels of the current texture as RGBA8, alpha as the GS has it (0x80 = 1.0).
+    void DecodeTexture(const GSDrawState &state, uint32_t width, uint32_t height, uint32_t *out);
+    // Size and buffer of the picture on screen, if one buffer is shown as it is; otherwise an empty frame.
+    static PresentationFrame DescribePresentation(const GSPresentationRequest &request, uint32_t &originX, uint32_t &originY);
     static PresentationFrame PresentSnapshot(std::vector<uint8_t> &snapshot, const GSPresentationRequest &request);
 
     void Initialize(uint8_t *vram, uint32_t vramSize) override;

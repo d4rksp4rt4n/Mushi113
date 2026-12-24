@@ -7,6 +7,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_threaded_backend.h"
 #include "runtime/gs/gs_banded_backend.h"
+#include "runtime/gs/gs_hires_backend.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
@@ -1889,10 +1890,13 @@ void register_ps2_gs_tests()
             for (uint8_t &byte : expected)
                 byte = static_cast<uint8_t>(random());
             std::vector<uint8_t> actual = expected;
+            std::vector<uint8_t> behindHires = expected;
             GSCpuBackend plain;
             GSThreadedBackend banded(std::make_unique<GSBandedCpuBackend>(4u));
+            GSHiresBackend hires(std::make_unique<GSBandedCpuBackend>(4u)); // leaves targets this narrow to the CPU
             plain.Initialize(expected.data(), static_cast<uint32_t>(expected.size()));
             banded.Initialize(actual.data(), static_cast<uint32_t>(actual.size()));
+            hires.Initialize(behindHires.data(), static_cast<uint32_t>(behindHires.size()));
 
             // Targets, textures and CLUTs share a small set of pages, so runs keep hitting each other's memory.
             constexpr uint32_t kFramePages[] = {0u, 8u, 12u, 40u};
@@ -1926,6 +1930,7 @@ void register_ps2_gs_tests()
                     batch.state.linearFilter = pick(2u) != 0u;
                     plain.LoadClut(ctx.tex0, {});
                     banded.LoadClut(ctx.tex0, {});
+                    hires.LoadClut(ctx.tex0, {});
                 }
                 if (pick(100u) == 0u)
                 {
@@ -1935,6 +1940,7 @@ void register_ps2_gs_tests()
                     copy.direction = 2u; // local -> local
                     plain.BeginTransfer(copy);
                     banded.BeginTransfer(copy);
+                    hires.BeginTransfer(copy);
                 }
                 batch.state.prim.type = kTypes[pick(5u)];
                 batch.state.prim.tme = pick(3u) != 0u;
@@ -1957,12 +1963,16 @@ void register_ps2_gs_tests()
                 }
                 plain.TextureFlush();
                 banded.TextureFlush();
+                hires.TextureFlush();
                 plain.Submit(batch);
                 banded.Submit(batch);
+                hires.Submit(batch);
             }
             std::vector<uint8_t> drawn;
             banded.SnapshotVram(drawn);
             t.IsTrue(drawn == expected, "every byte of GS memory should match");
+            hires.SnapshotVram(drawn);
+            t.IsTrue(drawn == expected, "and so with the high resolution backend in front");
         });
 
         tc.Run("PSMT4 address mapping matches GS manual layout", [](TestCase &t)

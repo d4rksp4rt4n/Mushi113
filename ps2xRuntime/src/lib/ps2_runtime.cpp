@@ -5,12 +5,14 @@
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/gs/gs_hires_backend.h"
 #include "runtime/ee_scheduler.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
 #include "Kernel/Stubs/GS.h"
 #include "Kernel/Stubs/MPEG.h"
 #include "ps2_host_backend.h"
+#include "rlgl.h"
 #include "ps2_iop_host.h"
 #include "ps2x/iop/iop_subsystem.h"
 
@@ -26,6 +28,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <sstream>
 
 namespace ps2_stubs
@@ -47,8 +50,8 @@ static constexpr uint32_t DEFAULT_FB_ADDR = (PS2_RAM_SIZE - DEFAULT_FB_SIZE - 0x
 static constexpr int HOST_WINDOW_WIDTH = 960;
 static constexpr int HOST_WINDOW_HEIGHT = 544;
 #else
-static constexpr int HOST_WINDOW_WIDTH = FB_WIDTH;
-static constexpr int HOST_WINDOW_HEIGHT = DEFAULT_DISPLAY_HEIGHT;
+static constexpr int HOST_WINDOW_WIDTH = 1280;
+static constexpr int HOST_WINDOW_HEIGHT = 960;
 #endif
 struct ElfHeader
 {
@@ -378,6 +381,34 @@ static std::atomic<uint64_t> s_vu1RunCount{0}; // VU1 program starts, for PS2X_T
 static std::atomic<uint64_t> s_flipCount{0};   // frames the game has shown, for PS2X_TICK_LOG
 extern std::atomic<uint32_t> g_ps2PadReads, g_ps2PadPresses; // ps2_pad.cpp
 
+static std::string s_dumpedFrame; // file UploadFrame has just written, for dumpHiresFrame
+
+// PS2X_DUMP_FRAMES also saves the high resolution picture, as hNNNNN.ppm.
+static void dumpHiresFrame(const Texture2D &texture, const Rectangle &part)
+{
+    if (s_dumpedFrame.empty())
+        return;
+    std::string name = std::exchange(s_dumpedFrame, {});
+    name[name.rfind('/') + 1u] = 'h';
+    Image image = LoadImageFromTexture(texture);
+    const int width = static_cast<int>(part.width), height = static_cast<int>(part.height);
+    std::vector<uint8_t> row(static_cast<size_t>(width) * 3u);
+    if (std::FILE *f = image.data ? std::fopen(name.c_str(), "wb") : nullptr)
+    {
+        std::fprintf(f, "P6\n%d %d\n255\n", width, height);
+        for (int y = 0; y < height; ++y)
+        {
+            const uint8_t *src = static_cast<const uint8_t *>(image.data) +
+                                 (static_cast<size_t>(y + static_cast<int>(part.y)) * image.width + static_cast<size_t>(part.x)) * 4u;
+            for (int x = 0; x < width; ++x)
+                std::memcpy(&row[static_cast<size_t>(x) * 3u], src + static_cast<size_t>(x) * 4u, 3u);
+            std::fwrite(row.data(), 1, row.size(), f);
+        }
+        std::fclose(f);
+    }
+    UnloadImage(image);
+}
+
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
     static uint64_t s_lastSerial = std::numeric_limits<uint64_t>::max();
@@ -463,6 +494,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
             for (size_t i = 0; i + 3 < s_scratch.size() && i / 4 < static_cast<size_t>(width) * height; i += 4)
                 std::fwrite(s_scratch.data() + i, 1, 3, f);
             std::fclose(f);
+            s_dumpedFrame = std::string(s_dumpDir) + name;
         }
     }
 
@@ -2438,6 +2470,7 @@ void PS2Runtime::run()
     // A blank image to use as a framebuffer
     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
     Texture2D frameTex = LoadTextureFromImage(blank);
+    SetTextureFilter(frameTex, TEXTURE_FILTER_BILINEAR);
     UnloadImage(blank);
 
     std::atomic<bool> gameThreadFinished{false};
@@ -2568,22 +2601,32 @@ void PS2Runtime::run()
         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
         UploadFrame(frameTex, this, presentWidth, presentHeight);
 
+        Texture2D picture = frameTex;
+        Rectangle srcRect{0.0f, 0.0f, static_cast<float>(std::max<uint32_t>(1u, presentWidth)), static_cast<float>(std::max<uint32_t>(1u, presentHeight))};
+        if (GSHiresBackend::Picture hires; GSHiresBackend::Scale() != 0u && GSHiresBackend::DrawPending(GSHiresBackend::Scale(), hires))
+        {
+            picture = {hires.textureId, hires.textureWidth, hires.textureHeight, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
+            srcRect = {hires.x, hires.y, hires.width, hires.height};
+            dumpHiresFrame(picture, srcRect);
+        }
+
         BeginDrawing();
         ClearBackground(BLACK);
-        const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
-        const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-        const float dstWidth = srcWidth * scale;
-        const float dstHeight = srcHeight * scale;
-        const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+        // A TV shows the picture as 4:3 whatever the number of lines: many games draw 640x224 fields.
+        const float dstWidth = std::min(screenWidth, screenHeight * 4.0f / 3.0f);
+        const float dstHeight = dstWidth * 3.0f / 4.0f;
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,
             (screenHeight - dstHeight) * 0.5f,
             dstWidth,
             dstHeight};
-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        rlDrawRenderBatchActive();
+        rlDisableColorBlend(); // the alpha in the picture is the game's own
+        DrawTexturePro(picture, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        rlDrawRenderBatchActive();
+        rlEnableColorBlend();
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);

@@ -43,8 +43,11 @@ public:
     void SnapshotVram(std::vector<uint8_t> &out) const override;
     GSTransferSnapshot GetTransferSnapshot() const override;
 
-private:
     using PageSet = std::bitset<512>; // the 8 KB pages of GS memory
+    // Marks every page a width x height rectangle can reach; may mark too many.
+    static void addPages(PageSet &set, uint32_t psm, uint32_t block, uint32_t bw, uint32_t width, uint32_t height);
+
+private:
     struct ClutLoad
     {
         GSTex0Reg tex0;
@@ -52,7 +55,6 @@ private:
     };
     using Command = std::variant<GSPrimitiveBatch, ClutLoad>;
 
-    static void addPages(PageSet &set, uint32_t psm, uint32_t block, uint32_t bw, uint32_t width, uint32_t height);
     bool updateHazards(const GSPrimitiveBatch &batch); // false: the primitive cannot be split into bands
     void flushRun() const;
     void runLane(uint32_t lane) const;
