@@ -4,7 +4,6 @@
 
 #include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -68,9 +67,10 @@ private:
     mutable std::mutex m_mutex;
     mutable std::condition_variable m_workAvailable;
     mutable std::condition_variable m_progress;
-    std::deque<Command> m_queue;
+    std::vector<Command> m_queue;
     uint64_t m_pushed = 0;   // commands ever queued
     uint64_t m_executed = 0; // commands ever executed
+    mutable uint32_t m_drainers = 0; // threads waiting in drain(); the worker then takes any batch size
     bool m_stop = false;
     std::thread m_worker;
 };

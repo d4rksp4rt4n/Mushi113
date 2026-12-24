@@ -6,6 +6,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_threaded_backend.h"
+#include "runtime/gs/gs_banded_backend.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
@@ -14,6 +15,7 @@
 #include "Stubs/Helpers/Support.h"
 #include "Stubs/GS.h"
 
+#include <random>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1836,6 +1838,90 @@ void register_ps2_gs_tests()
 
             backend.WriteVram(GS_PSM_CT32, 64u, 1u, 3u, 0u, 0x01020304u);
             t.Equals(backend.ReadVram(GS_PSM_CT32, 64u, 1u, 3u, 0u), 0x01020304u, "direct writes stay ordered");
+        });
+
+        tc.Run("banded GS backend draws random primitives like the plain one", [](TestCase &t)
+        {
+            std::mt19937 random(20488u);
+            const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(random() % count); };
+            std::vector<uint8_t> expected(PS2_GS_VRAM_SIZE);
+            for (uint8_t &byte : expected)
+                byte = static_cast<uint8_t>(random());
+            std::vector<uint8_t> actual = expected;
+            GSCpuBackend plain;
+            GSThreadedBackend banded(std::make_unique<GSBandedCpuBackend>(4u));
+            plain.Initialize(expected.data(), static_cast<uint32_t>(expected.size()));
+            banded.Initialize(actual.data(), static_cast<uint32_t>(actual.size()));
+
+            // Targets, textures and CLUTs share a small set of pages, so runs keep hitting each other's memory.
+            constexpr uint32_t kFramePages[] = {0u, 8u, 12u, 40u};
+            constexpr uint8_t kFrameFormats[] = {GS_PSM_CT32, GS_PSM_CT24, GS_PSM_CT16};
+            constexpr uint8_t kTextureFormats[] = {GS_PSM_CT32, GS_PSM_CT16, GS_PSM_T8, GS_PSM_T4, GS_PSM_T8H};
+            constexpr GSPrimType kTypes[] = {GS_PRIM_TRIANGLE, GS_PRIM_TRIANGLE, GS_PRIM_SPRITE, GS_PRIM_LINE, GS_PRIM_POINT};
+            GSPrimitiveBatch batch{};
+            for (uint32_t step = 0; step < 4000u; ++step)
+            {
+                GSContext &ctx = batch.state.context;
+                if (pick(12u) == 0u)
+                {
+                    ctx.frame = {kFramePages[pick(4u)], 1u + pick(4u), kFrameFormats[pick(3u)], pick(4u) == 0u ? 0x00FF00FFu : 0u};
+                    ctx.zbuf = {kFramePages[pick(4u)] + 64u * pick(2u), static_cast<uint8_t>(pick(2u) ? GS_PSM_Z32 : GS_PSM_Z16), pick(3u) == 0u};
+                    ctx.test = (pick(4u) << 17u) | (pick(3u) == 0u ? 0x10000u | (5u << 1u) | 1u | (64u << 4u) : 0x10000u);
+                    ctx.scissor = {0u, static_cast<uint16_t>(31u + pick(200u)), static_cast<uint16_t>(pick(16u)), static_cast<uint16_t>(16u + pick(200u))};
+                }
+                if (pick(6u) == 0u)
+                {
+                    ctx.tex0.tbp0 = kFramePages[pick(4u)] * 32u + pick(3u) * 1024u;
+                    ctx.tex0.tbw = static_cast<uint8_t>(1u + pick(4u));
+                    ctx.tex0.psm = kTextureFormats[pick(5u)];
+                    ctx.tex0.tw = static_cast<uint8_t>(3u + pick(5u));
+                    ctx.tex0.th = static_cast<uint8_t>(3u + pick(5u));
+                    ctx.tex0.tcc = static_cast<uint8_t>(pick(2u));
+                    ctx.tex0.cbp = pick(64u) * 32u;
+                    ctx.tex0.cld = 1u;
+                    ctx.clamp = pick(3u) == 0u ? 0xAu | (static_cast<uint64_t>(random()) << 4u) : pick(16u) & 5u;
+                    batch.state.textureWidth = static_cast<uint16_t>(1u << ctx.tex0.tw);
+                    batch.state.textureHeight = static_cast<uint16_t>(1u << ctx.tex0.th);
+                    batch.state.linearFilter = pick(2u) != 0u;
+                    plain.LoadClut(ctx.tex0, {});
+                    banded.LoadClut(ctx.tex0, {});
+                }
+                if (pick(100u) == 0u)
+                {
+                    GSTransferCommand copy{};
+                    copy.bitbltbuf = {pick(64u) * 32u, 2u, GS_PSM_CT32, pick(64u) * 32u, 2u, GS_PSM_CT32};
+                    copy.trxreg = {32u, 32u};
+                    copy.direction = 2u; // local -> local
+                    plain.BeginTransfer(copy);
+                    banded.BeginTransfer(copy);
+                }
+                batch.state.prim.type = kTypes[pick(5u)];
+                batch.state.prim.tme = pick(3u) != 0u;
+                batch.state.prim.iip = pick(2u) != 0u;
+                batch.state.prim.abe = pick(2u) != 0u;
+                batch.state.prim.fst = true;
+                ctx.alpha = 0x44u;
+                batch.vertexCount = 3u;
+                for (GSVertex &vertex : batch.vertices)
+                {
+                    vertex.x = static_cast<float>(pick(256u * 16u)) / 16.0f;
+                    vertex.y = static_cast<float>(pick(256u * 16u)) / 16.0f;
+                    vertex.z = static_cast<double>(pick(65536u));
+                    vertex.u = static_cast<uint16_t>(pick(4096u));
+                    vertex.v = static_cast<uint16_t>(pick(4096u));
+                    vertex.r = static_cast<uint8_t>(random());
+                    vertex.g = static_cast<uint8_t>(random());
+                    vertex.b = static_cast<uint8_t>(random());
+                    vertex.a = static_cast<uint8_t>(random());
+                }
+                plain.TextureFlush();
+                banded.TextureFlush();
+                plain.Submit(batch);
+                banded.Submit(batch);
+            }
+            std::vector<uint8_t> drawn;
+            banded.SnapshotVram(drawn);
+            t.IsTrue(drawn == expected, "every byte of GS memory should match");
         });
 
         tc.Run("PSMT4 address mapping matches GS manual layout", [](TestCase &t)

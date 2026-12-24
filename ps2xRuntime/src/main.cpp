@@ -2,6 +2,7 @@
 #include "games_database.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_threaded_backend.h"
+#include "runtime/gs/gs_banded_backend.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
 #include "ps2_debug_panel.h"
 #endif
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -220,7 +222,13 @@ int main(int argc, char *argv[])
 #endif
         // Rasterize on a worker thread so GS drawing overlaps EE/VU work. PS2X_GS_THREAD=0 keeps it inline.
         if (const char *gsThread = std::getenv("PS2X_GS_THREAD"); !gsThread || std::strcmp(gsThread, "0") != 0)
-            runtime.gs().setRasterBackend(std::make_unique<GSThreadedBackend>(std::make_unique<GSCpuBackend>()));
+        {
+            // That worker splits the drawing over PS2X_GS_LANES threads (default: a third of the CPU, up to 8).
+            const char *lanesText = std::getenv("PS2X_GS_LANES");
+            const uint32_t lanes = lanesText ? static_cast<uint32_t>(std::strtoul(lanesText, nullptr, 10))
+                                             : std::clamp(std::thread::hardware_concurrency() / 3u, 1u, 8u);
+            runtime.gs().setRasterBackend(std::make_unique<GSThreadedBackend>(std::make_unique<GSBandedCpuBackend>(std::min(lanes, 32u))));
+        }
 
         if (!runtime.initialize(windowTitle.c_str()))
         {

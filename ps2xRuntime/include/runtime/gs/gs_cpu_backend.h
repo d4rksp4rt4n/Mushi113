@@ -12,6 +12,14 @@ class GSCpuBackend final : public GSRasterBackend
 public:
     GSCpuBackend();
 
+    // Draw only the 8-row bands with band index % count == index (GSBandedCpuBackend). Default: all rows.
+    void SetRowBand(uint32_t index, uint32_t count)
+    {
+        m_bandIndex = index;
+        m_bandCount = count;
+    }
+    static PresentationFrame PresentSnapshot(std::vector<uint8_t> &snapshot, const GSPresentationRequest &request);
+
     void Initialize(uint8_t *vram, uint32_t vramSize) override;
     void Reset() override;
 
@@ -35,6 +43,7 @@ public:
 
 private:
     void ResetUnlocked();
+    bool OwnsRow(int y) const { return m_bandCount == 1u || (static_cast<uint32_t>(y) >> 3u) % m_bandCount == m_bandIndex; }
     void LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &texclut);
     uint32_t ReadVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const;
     uint32_t ReadTextureVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y);
@@ -66,6 +75,8 @@ private:
 
     static constexpr size_t kPsmHandlerCount = 1u << 6u;
     mutable std::mutex m_mutex;
+    uint32_t m_bandIndex = 0;
+    uint32_t m_bandCount = 1;
     uint8_t *m_vram = nullptr;
     uint32_t m_vramSize = 0;
     std::array<ReadVramFunc, kPsmHandlerCount> m_readVramFuncs{};

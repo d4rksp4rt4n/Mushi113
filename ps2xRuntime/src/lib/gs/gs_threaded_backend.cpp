@@ -4,6 +4,9 @@ namespace
 {
     // Bounds the queue so a producer far ahead of the rasterizer cannot grow memory without limit.
     constexpr size_t kMaxQueuedCommands = 1u << 16u;
+    // Smaller batches are left to grow until someone waits for them: the inner backend draws a batch in
+    // parallel, which is not worth starting for a few primitives.
+    constexpr size_t kMinBatchCommands = 512u;
 }
 
 GSThreadedBackend::GSThreadedBackend(std::unique_ptr<GSRasterBackend> inner)
@@ -26,11 +29,11 @@ void GSThreadedBackend::push(Command &&command)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_progress.wait(lock, [this]() { return m_queue.size() < kMaxQueuedCommands; });
-    const bool wasEmpty = m_queue.empty();
     m_queue.push_back(std::move(command));
     ++m_pushed;
+    const bool batchReady = m_queue.size() == kMinBatchCommands;
     lock.unlock();
-    if (wasEmpty)
+    if (batchReady)
         m_workAvailable.notify_one();
 }
 
@@ -38,17 +41,22 @@ void GSThreadedBackend::drain() const
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     const uint64_t target = m_pushed;
+    if (m_executed >= target)
+        return;
+    ++m_drainers;
+    m_workAvailable.notify_one();
     m_progress.wait(lock, [this, target]() { return m_executed >= target; });
+    --m_drainers;
 }
 
 void GSThreadedBackend::workerLoop()
 {
-    std::deque<Command> batch;
+    std::vector<Command> batch; // swapped with m_queue, so both keep their capacity
     for (;;)
     {
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_workAvailable.wait(lock, [this]() { return m_stop || !m_queue.empty(); });
+            m_workAvailable.wait(lock, [this]() { return m_stop || m_queue.size() >= kMinBatchCommands || (m_drainers != 0u && !m_queue.empty()); });
             if (m_queue.empty())
                 return; // stopping with nothing left
             batch.swap(m_queue);
@@ -56,6 +64,7 @@ void GSThreadedBackend::workerLoop()
         const uint64_t count = batch.size();
         for (Command &command : batch)
             execute(command);
+        m_inner->Flush(); // a backend may still be collecting primitives
         batch.clear();
         {
             std::lock_guard<std::mutex> lock(m_mutex);

@@ -374,6 +374,8 @@ namespace
     }
 }
 
+static std::atomic<uint64_t> s_vu1RunCount{0}; // VU1 program starts, for PS2X_TICK_LOG
+
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
     static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
@@ -696,6 +698,7 @@ bool PS2Runtime::syncCoreSubsystems()
                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                      m_vu1.state().tBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+                                     s_vu1RunCount.fetch_add(1u, std::memory_order_relaxed);
                                      m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, startPC, top, itop, 65536);
@@ -2421,14 +2424,16 @@ void PS2Runtime::run()
 
     uint64_t tick = 0;
     // Debug: PS2X_TICK_LOG=1 samples the live guest pc/ra and guest vsync count every 30 host frames,
-    // without the per-function cost of the aggressive-log build.
+    // without the per-function cost of the aggressive-log build; vu1 counts VU1 program starts (a fixed number per
+    // game frame in a still scene, so its rate gives the real frame rate).
     static const bool s_tickLog = std::getenv("PS2X_TICK_LOG") != nullptr;
     uint64_t sampleTick = 0;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
         if (s_tickLog && (++sampleTick % 30u) == 0u)
         {
-            std::cerr << "[tick] host=" << sampleTick << " vsync=" << m_eeScheduler->currentVSyncTick() << std::hex
+            std::cerr << "[tick] host=" << sampleTick << " vsync=" << m_eeScheduler->currentVSyncTick() << " vu1=" << s_vu1RunCount.load(std::memory_order_relaxed)
+                      << " ms=" << static_cast<uint64_t>(GetTime() * 1000.0) << std::hex
                       << " pc=0x" << m_debugPc.load(std::memory_order_relaxed)
                       << " ra=0x" << m_debugRa.load(std::memory_order_relaxed) << std::dec << std::endl;
             // PS2X_WATCH=<hexaddr>,<count>: also print <count> guest words (hex) at that address.
