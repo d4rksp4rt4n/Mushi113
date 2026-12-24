@@ -61,10 +61,7 @@ namespace
     }
     constexpr std::array<FmacOp, 0x30> kFmacTable = makeFmacTable();
 
-    // Lane masks by dest field (bit 3 = x ... bit 0 = w), and movemask (bit 0 = x) to dest order.
-    alignas(16) constexpr uint32_t kDestMask[16][4] = {
-        {0, 0, 0, 0}, {0, 0, 0, ~0u}, {0, 0, ~0u, 0}, {0, 0, ~0u, ~0u}, {0, ~0u, 0, 0}, {0, ~0u, 0, ~0u}, {0, ~0u, ~0u, 0}, {0, ~0u, ~0u, ~0u},
-        {~0u, 0, 0, 0}, {~0u, 0, 0, ~0u}, {~0u, 0, ~0u, 0}, {~0u, 0, ~0u, ~0u}, {~0u, ~0u, 0, 0}, {~0u, ~0u, 0, ~0u}, {~0u, ~0u, ~0u, 0}, {~0u, ~0u, ~0u, ~0u}};
+    // movemask (bit 0 = x) to dest order (bit 3 = x).
     constexpr uint8_t kMaskToDest[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
 
     // normalizeOperand for four lanes.
@@ -88,85 +85,169 @@ namespace
     }
 }
 
-// Vector path for the plain FMAC arithmetic. Returns false, without side effects, when a lane needs
-// the exact flag rules in execUpper (results near zero, underflow, overflow or cancellation).
-bool VU1Interpreter::execUpperFast(uint32_t instr)
+// Vector path for the plain FMAC arithmetic. Falls back to execUpper when a lane needs the exact flag
+// rules (underflow, overflow or a rounded product that could hide a cancellation).
+template <int Kind, int Source, bool ToAcc>
+void VU1Interpreter::upperFmac(VU1Interpreter &vu, uint32_t instr)
 {
-    const uint32_t op = instr & 0x3Fu;
-    const bool toAcc = op >= 0x3Cu;
-    const uint32_t index = toAcc ? ((instr & 3u) | ((instr >> 4) & 0x7Cu)) : op;
-    if (index >= kFmacTable.size())
-        return false;
-    const FmacOp fmac = kFmacTable[index];
-    const uint8_t dest = DEST(instr);
-    if (fmac.kind == FmacKind::None || dest == 0u)
-        return false;
+    constexpr FmacKind kind = static_cast<FmacKind>(Kind);
+    constexpr FmacSource source = static_cast<FmacSource>(Source);
+    VU1State &state = vu.m_state;
 
-    const __m128 vs = normalizeLanes(_mm_loadu_ps(m_state.vf[FS(instr)]));
+    const __m128 vs = normalizeLanes(_mm_loadu_ps(state.vf[FS(instr)]));
     __m128 right;
-    switch (fmac.source)
-    {
-    case FmacSource::Broadcast:
-        right = _mm_set1_ps(normalizeOperand(m_state.vf[FT(instr)][index & 3u]));
-        break;
-    case FmacSource::Vector:
-        right = normalizeLanes(_mm_loadu_ps(m_state.vf[FT(instr)]));
-        break;
-    case FmacSource::Q:
-        right = _mm_set1_ps(normalizeOperand(m_state.q));
-        break;
-    default:
-        right = _mm_set1_ps(normalizeOperand(m_state.i));
-        break;
-    }
+    if constexpr (source == FmacSource::Broadcast)
+        right = normalizeLanes(_mm_set1_ps(state.vf[FT(instr)][instr & 3u]));
+    else if constexpr (source == FmacSource::Vector)
+        right = normalizeLanes(_mm_loadu_ps(state.vf[FT(instr)]));
+    else
+        right = normalizeLanes(_mm_set1_ps(source == FmacSource::Q ? state.q : state.i));
 
+    const uint32_t dest = DEST(instr);
     const __m128i exponentMask = _mm_set1_epi32(0x7F800000);
     const __m128i lanes = _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[dest]));
+    const __m128 zero = _mm_setzero_ps();
     __m128 result;
     __m128i usable;
     uint32_t extraSticky = 0u;
-    if (fmac.kind == FmacKind::Madd || fmac.kind == FmacKind::Msub)
+    if constexpr (kind == FmacKind::Madd || kind == FmacKind::Msub)
     {
-        const __m128 acc = normalizeLanes(_mm_loadu_ps(m_state.acc));
+        const __m128 acc = normalizeLanes(_mm_loadu_ps(state.acc));
         const __m128 product = _mm_mul_ps(vs, right);
-        result = fmac.kind == FmacKind::Madd ? _mm_add_ps(acc, product) : _mm_sub_ps(acc, product);
+        result = kind == FmacKind::Madd ? _mm_add_ps(acc, product) : _mm_sub_ps(acc, product);
         const __m128i resultExponent = _mm_and_si128(_mm_castps_si128(result), exponentMask);
         const __m128i accExponent = _mm_and_si128(_mm_castps_si128(acc), exponentMask);
         // Not tiny next to ACC, or the rounded product could hide an exact cancellation.
         const __m128i noCancel = _mm_cmpgt_epi32(_mm_add_epi32(_mm_srli_epi32(resultExponent, 23), _mm_set1_epi32(17)), _mm_srli_epi32(accExponent, 23));
-        usable = _mm_and_si128(_mm_and_si128(midRange(resultExponent), noCancel), midRange(_mm_and_si128(_mm_castps_si128(product), exponentMask)));
-        if ((_mm_movemask_ps(_mm_and_ps(product, _mm_castsi128_ps(lanes)))) != 0)
-            extraSticky = 0x2u;
+        const __m128i inexactOk = _mm_and_si128(_mm_and_si128(midRange(resultExponent), noCancel), midRange(_mm_and_si128(_mm_castps_si128(product), exponentMask)));
+        // A zero operand makes the product exact, so the result is ACC itself (or a signed zero).
+        const __m128 productZero = _mm_or_ps(_mm_cmpeq_ps(vs, zero), _mm_cmpeq_ps(right, zero));
+        const __m128i exactOk = _mm_and_si128(_mm_castps_si128(productZero), _mm_or_si128(midRange(resultExponent), _mm_castps_si128(_mm_cmpeq_ps(result, zero))));
+        usable = _mm_or_si128(inexactOk, exactOk);
+        extraSticky = (_mm_movemask_ps(_mm_and_ps(product, _mm_castsi128_ps(lanes))) != 0 ? 0x2u : 0u) |
+                      (_mm_movemask_ps(_mm_and_ps(productZero, _mm_castsi128_ps(lanes))) != 0 ? 0x1u : 0u);
+    }
+    else if constexpr (kind == FmacKind::Mul)
+    {
+        result = _mm_mul_ps(vs, right);
+        const __m128 exactZero = _mm_or_ps(_mm_cmpeq_ps(vs, zero), _mm_cmpeq_ps(right, zero));
+        usable = _mm_or_si128(midRange(_mm_and_si128(_mm_castps_si128(result), exponentMask)), _mm_castps_si128(exactZero));
     }
     else
     {
-        result = fmac.kind == FmacKind::Add   ? _mm_add_ps(vs, right)
-                 : fmac.kind == FmacKind::Sub ? _mm_sub_ps(vs, right)
-                                              : _mm_mul_ps(vs, right);
-        usable = midRange(_mm_and_si128(_mm_castps_si128(result), exponentMask));
+        // A sum of two normal floats is zero only when it is exactly zero.
+        result = kind == FmacKind::Add ? _mm_add_ps(vs, right) : _mm_sub_ps(vs, right);
+        usable = _mm_or_si128(midRange(_mm_and_si128(_mm_castps_si128(result), exponentMask)), _mm_castps_si128(_mm_cmpeq_ps(result, zero)));
     }
-    if (_mm_movemask_epi8(_mm_or_si128(usable, _mm_xor_si128(lanes, _mm_set1_epi32(-1)))) != 0xFFFF)
-        return false;
 
-    FlagPipelineEntry *entry = pushFlagEntry();
-    if (!entry)
-        return false;
+    FlagPipelineEntry *entry = nullptr;
+    if (_mm_movemask_epi8(_mm_or_si128(usable, _mm_xor_si128(lanes, _mm_set1_epi32(-1)))) != 0xFFFF || !(entry = vu.pushFlagEntry(FlagWriteMac | FlagWriteStatus)))
+    {
+        vu.execUpper(instr);
+        return;
+    }
     const uint32_t negative = kMaskToDest[_mm_movemask_ps(_mm_and_ps(result, _mm_castsi128_ps(lanes)))];
-    entry->mac = negative << 4;
-    entry->status = negative != 0u ? 0x2u : 0u;
+    const uint32_t zeros = kMaskToDest[_mm_movemask_ps(_mm_and_ps(_mm_cmpeq_ps(result, zero), _mm_castsi128_ps(lanes)))];
+    entry->mac = (negative << 4) | zeros;
+    entry->status = (negative != 0u ? 0x2u : 0u) | (zeros != 0u ? 0x1u : 0u);
     entry->extraSticky = extraSticky;
-    entry->writesMac = true;
-    entry->writesStatus = true;
 
-    float *const target = toAcc ? m_state.acc : m_state.vf[FD(instr)];
-    _mm_storeu_ps(target, _mm_blendv_ps(_mm_loadu_ps(target), result, _mm_castsi128_ps(lanes)));
-    return true;
+    storeLanes(ToAcc ? state.acc : state.vf[FD(instr)], result, dest);
+}
+
+void VU1Interpreter::storeLanes(float *target, __m128 value, uint32_t dest)
+{
+    _mm_storeu_ps(target, _mm_blendv_ps(_mm_loadu_ps(target), value, _mm_load_ps(reinterpret_cast<const float *>(kDestMask[dest]))));
+}
+
+template <bool IsMax, int Source>
+void VU1Interpreter::upperMinMax(VU1Interpreter &vu, uint32_t instr)
+{
+    constexpr FmacSource source = static_cast<FmacSource>(Source);
+    VU1State &state = vu.m_state;
+    const __m128 vs = normalizeLanes(_mm_loadu_ps(state.vf[FS(instr)]));
+    const __m128 right = normalizeLanes(source == FmacSource::Broadcast ? _mm_set1_ps(state.vf[FT(instr)][instr & 3u])
+                                        : source == FmacSource::Vector  ? _mm_loadu_ps(state.vf[FT(instr)])
+                                                                        : _mm_set1_ps(state.i));
+    storeLanes(state.vf[FD(instr)], IsMax ? _mm_max_ps(vs, right) : _mm_min_ps(vs, right), DEST(instr));
+}
+
+template <int FractionBits, bool ToFloat>
+void VU1Interpreter::upperConvert(VU1Interpreter &vu, uint32_t instr)
+{
+    constexpr float scale = static_cast<float>(1 << FractionBits);
+    VU1State &state = vu.m_state;
+    const __m128 vs = _mm_loadu_ps(state.vf[FS(instr)]);
+    __m128 result;
+    if constexpr (ToFloat)
+        result = _mm_mul_ps(_mm_cvtepi32_ps(_mm_castps_si128(vs)), _mm_set1_ps(1.0f / scale));
+    else
+    {
+        const __m128 scaled = _mm_mul_ps(normalizeLanes(vs), _mm_set1_ps(scale));
+        // cvttps gives 0x80000000 out of range; flip it to 0x7FFFFFFF on the positive side.
+        const __m128i tooBig = _mm_castps_si128(_mm_cmpge_ps(scaled, _mm_set1_ps(2147483648.0f)));
+        result = _mm_castsi128_ps(_mm_xor_si128(_mm_cvttps_epi32(scaled), tooBig));
+    }
+    storeLanes(state.vf[FT(instr)], result, DEST(instr));
+}
+
+void VU1Interpreter::upperGeneric(VU1Interpreter &vu, uint32_t instr)
+{
+    vu.execUpper(instr);
+}
+
+VU1Interpreter::UpperHandler VU1Interpreter::selectUpperHandler(uint32_t instr)
+{
+    const uint32_t op = instr & 0x3Fu;
+    const bool toAcc = op >= 0x3Cu;
+    const uint32_t index = toAcc ? ((instr & 3u) | ((instr >> 4) & 0x7Cu)) : op;
+    if (toAcc && (index == 0x2Fu || index == 0x30u))
+        return nullptr; // NOP
+    if (toAcc)
+    {
+        switch (index)
+        {
+        case 0x10: return &upperConvert<0, true>;
+        case 0x11: return &upperConvert<4, true>;
+        case 0x12: return &upperConvert<12, true>;
+        case 0x13: return &upperConvert<15, true>;
+        case 0x14: return &upperConvert<0, false>;
+        case 0x15: return &upperConvert<4, false>;
+        case 0x16: return &upperConvert<12, false>;
+        case 0x17: return &upperConvert<15, false>;
+        default: break;
+        }
+    }
+    else
+    {
+        if (index >= 0x10u && index <= 0x13u)
+            return &upperMinMax<true, 0>;
+        if (index >= 0x14u && index <= 0x17u)
+            return &upperMinMax<false, 0>;
+        switch (index)
+        {
+        case 0x1D: return &upperMinMax<true, 3>;
+        case 0x1F: return &upperMinMax<false, 3>;
+        case 0x2B: return &upperMinMax<true, 1>;
+        case 0x2F: return &upperMinMax<false, 1>;
+        default: break;
+        }
+    }
+    if (index >= kFmacTable.size() || kFmacTable[index].kind == FmacKind::None || DEST(instr) == 0u)
+        return &upperGeneric;
+
+    // [kind - 1][source][to ACC]
+#define PS2_VU_FMAC_SOURCE(kind, source) {&upperFmac<kind, source, false>, &upperFmac<kind, source, true>}
+#define PS2_VU_FMAC_KIND(kind) {PS2_VU_FMAC_SOURCE(kind, 0), PS2_VU_FMAC_SOURCE(kind, 1), PS2_VU_FMAC_SOURCE(kind, 2), PS2_VU_FMAC_SOURCE(kind, 3)}
+    static constexpr UpperHandler kHandlers[5][4][2] = {PS2_VU_FMAC_KIND(1), PS2_VU_FMAC_KIND(2), PS2_VU_FMAC_KIND(3), PS2_VU_FMAC_KIND(4), PS2_VU_FMAC_KIND(5)};
+#undef PS2_VU_FMAC_KIND
+#undef PS2_VU_FMAC_SOURCE
+    const FmacOp fmac = kFmacTable[index];
+    return kHandlers[static_cast<int>(fmac.kind) - 1][static_cast<int>(fmac.source)][toAcc ? 1 : 0];
 }
 
 void VU1Interpreter::execUpper(uint32_t instr)
 {
-    if (!m_exactFmacOnly && execUpperFast(instr))
-        return;
     m_currentUpperInstruction = instr;
     uint8_t dest = DEST(instr);
     uint8_t ft = FT(instr);

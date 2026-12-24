@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <limits>
 #include <ps2_log.h>
+#include <smmintrin.h>
 
 namespace
 {
@@ -70,15 +71,13 @@ void VU1Interpreter::resetScheduler()
     m_flagPipeline = {};
     m_flagHead = 0;
     m_flagCount = 0;
-    m_storeCount = 0;
     m_fdiv = {};
     m_efu = {};
-    m_storePipeline = {};
     m_xgkick = {};
     m_vfReady = {};
     m_viReady = {};
-    m_accReady = {};
-    m_nextCommitCycle = 0;
+    m_readyBase = m_cycle;
+    m_nextScalarCycle = UINT64_MAX;
     m_efuResourceReady = 0;
     m_workingClip = m_state.clip;
     m_viBranchBackupValue = 0;
@@ -160,14 +159,8 @@ void VU1Interpreter::recordViWriteForBranch(uint8_t reg, int32_t oldValue)
 
 void VU1Interpreter::applyDest(float *dst, const float *result, uint8_t dest)
 {
-    if (dest & 0x8u)
-        dst[0] = result[0];
-    if (dest & 0x4u)
-        dst[1] = result[1];
-    if (dest & 0x2u)
-        dst[2] = result[2];
-    if (dest & 0x1u)
-        dst[3] = result[3];
+    // One 16-byte store: the next reader loads the whole register, and separate lane stores would not forward to it.
+    storeLanes(dst, _mm_loadu_ps(result), dest);
 }
 
 void VU1Interpreter::applyDestAcc(const float *result, uint8_t dest)
@@ -516,7 +509,7 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
         status |= flags;
     }
 
-    FlagPipelineEntry *entry = pushFlagEntry();
+    FlagPipelineEntry *entry = pushFlagEntry(FlagWriteMac | FlagWriteStatus);
     if (!entry)
     {
         reportReservedInstruction(true, 0xFFFFFFFFu);
@@ -525,8 +518,6 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
     entry->mac = mac;
     entry->status = status;
     entry->extraSticky = extraSticky;
-    entry->writesMac = true;
-    entry->writesStatus = true;
 }
 
 void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
@@ -545,32 +536,18 @@ void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
     applyDestAcc(result, dest);
 }
 
-// Every flag result has the same latency, so entries complete in issue order: a ring is enough.
-VU1Interpreter::FlagPipelineEntry *VU1Interpreter::pushFlagEntry()
-{
-    if (m_flagCount == kMaxFlagEntries)
-        return nullptr;
-    FlagPipelineEntry &entry = m_flagPipeline[(m_flagHead + m_flagCount++) % kMaxFlagEntries];
-    entry = {};
-    entry.valid = true;
-    entry.issueCycle = m_cycle;
-    entry.readyCycle = m_cycle + kFmacLatency;
-    m_nextCommitCycle = std::min(m_nextCommitCycle, entry.readyCycle);
-    return &entry;
-}
-
 void VU1Interpreter::queueFsset(uint16_t immediate)
 {
-    for (FlagPipelineEntry &entry : m_flagPipeline)
+    for (uint32_t index = 0; index < m_flagCount; ++index)
     {
-        if (entry.valid && entry.issueCycle == m_cycle)
-            entry.writesStatus = false;
+        FlagPipelineEntry &entry = m_flagPipeline[(m_flagHead + index) % kMaxFlagEntries];
+        if (entry.issueCycle == m_cycle)
+            entry.writes &= ~static_cast<uint32_t>(FlagWriteStatus);
     }
 
-    if (FlagPipelineEntry *entry = pushFlagEntry())
+    if (FlagPipelineEntry *entry = pushFlagEntry(FlagWriteSticky))
     {
         entry->status = static_cast<uint32_t>(immediate) & 0xFC0u;
-        entry->writesSticky = true;
         return;
     }
     reportReservedInstruction(false, 0xFFFFFFFEu);
@@ -579,10 +556,9 @@ void VU1Interpreter::queueFsset(uint16_t immediate)
 void VU1Interpreter::queueClip(uint32_t clip)
 {
     m_workingClip = ((m_workingClip << 6) | (clip & 0x3Fu)) & 0xFFFFFFu;
-    if (FlagPipelineEntry *entry = pushFlagEntry())
+    if (FlagPipelineEntry *entry = pushFlagEntry(FlagWriteClip))
     {
         entry->clip = m_workingClip;
-        entry->writesClip = true;
         return;
     }
     reportReservedInstruction(true, 0xFFFFFFFDu);
@@ -591,15 +567,15 @@ void VU1Interpreter::queueClip(uint32_t clip)
 void VU1Interpreter::queueFcset(uint32_t clip)
 {
     m_workingClip = clip & 0xFFFFFFu;
-    for (FlagPipelineEntry &entry : m_flagPipeline)
+    for (uint32_t index = 0; index < m_flagCount; ++index)
     {
-        if (entry.valid && entry.issueCycle == m_cycle)
-            entry.writesClip = false;
+        FlagPipelineEntry &entry = m_flagPipeline[(m_flagHead + index) % kMaxFlagEntries];
+        if (entry.issueCycle == m_cycle)
+            entry.writes &= ~static_cast<uint32_t>(FlagWriteClip);
     }
-    if (FlagPipelineEntry *entry = pushFlagEntry())
+    if (FlagPipelineEntry *entry = pushFlagEntry(FlagWriteClip))
     {
         entry->clip = m_workingClip;
-        entry->writesClip = true;
         return;
     }
     reportReservedInstruction(false, 0xFFFFFFFAu);
@@ -611,7 +587,7 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
     value = normalizeResult(value, ignoredFlags);
     m_fdiv.valid = true;
     m_fdiv.readyCycle = m_cycle + latency;
-    m_nextCommitCycle = std::min(m_nextCommitCycle, m_fdiv.readyCycle);
+    m_nextScalarCycle = std::min(m_nextScalarCycle, m_fdiv.readyCycle);
     m_fdiv.value = value;
     m_fdiv.statusDi = statusDi & 0x30u;
 }
@@ -626,7 +602,7 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
         {
             entry.valid = true;
             entry.readyCycle = m_cycle + latency;
-            m_nextCommitCycle = std::min(m_nextCommitCycle, entry.readyCycle);
+            m_nextScalarCycle = std::min(m_nextScalarCycle, entry.readyCycle);
             entry.value = value;
             // EFU throughput is one cycle shorter than result visibility.
             m_efuResourceReady = m_cycle + (latency > 0u ? latency - 1u : 0u);
@@ -636,136 +612,118 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
     reportReservedInstruction(false, 0xFFFFFFF9u);
 }
 
-void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask)
+// Stores land at the next cycle boundary, before PATH1's next qword and before any later load, so
+// writing at issue is equivalent once PATH1 has consumed everything due up to this cycle.
+void VU1Interpreter::storeQuad(uint32_t address, const uint32_t words[4], uint8_t laneMask)
 {
-    for (PendingStore &store : m_storePipeline)
-    {
-        if (!store.valid)
-        {
-            store.valid = true;
-            ++m_storeCount;
-            store.readyCycle = m_cycle + 1u;
-            m_nextCommitCycle = std::min(m_nextCommitCycle, store.readyCycle);
-            store.address = address;
-            store.laneMask = laneMask;
-            std::copy(words, words + 4, store.words.begin());
-            return;
-        }
-    }
-    reportReservedInstruction(false, 0xFFFFFFFCu);
+    if (m_xgkick.active)
+        advanceXgkick(m_cycle);
+    if (!m_activeVuData || address + 16u > m_activeVuDataSize)
+        return;
+    __m128i *const target = reinterpret_cast<__m128i *>(m_activeVuData + address);
+    const __m128i mask = _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[laneMask & 0xFu]));
+    _mm_storeu_si128(target, _mm_blendv_epi8(_mm_loadu_si128(target), _mm_loadu_si128(reinterpret_cast<const __m128i *>(words)), mask));
 }
 
-void VU1Interpreter::commitReadyPipelines()
+// Flag results are only observable through the flag-reading instructions and the final state, so they
+// are retired when one of those needs them rather than every cycle.
+void VU1Interpreter::retireFlags()
 {
-    // Nothing in any queue is due before m_nextCommitCycle, so skip the scans (this runs every VU cycle).
-    if (m_cycle < m_nextCommitCycle)
-        return;
-    uint64_t next = UINT64_MAX;
-    const auto keep = [&](uint64_t readyCycle) { next = std::min(next, readyCycle); };
     while (m_flagCount != 0u)
     {
-        FlagPipelineEntry &entry = m_flagPipeline[m_flagHead];
-        if (entry.readyCycle > m_cycle)
-        {
-            keep(entry.readyCycle);
+        const FlagPipelineEntry &entry = m_flagPipeline[m_flagHead];
+        if (entry.issueCycle + kFmacLatency > m_cycle)
             break;
-        }
-
-        if (entry.writesMac)
+        if (entry.writes & FlagWriteMac)
             m_state.mac = entry.mac;
-        if (entry.writesStatus)
+        if (entry.writes & FlagWriteStatus)
         {
             const uint32_t current = entry.status & 0xFu;
             m_state.status = (m_state.status & 0xFF0u) | current | ((current | entry.extraSticky) << 6);
         }
-        if (entry.writesSticky)
-        {
+        if (entry.writes & FlagWriteSticky)
             m_state.status = (m_state.status & 0x03Fu) | (entry.status & 0xFC0u);
-        }
-        if (entry.writesClip)
+        if (entry.writes & FlagWriteClip)
             m_state.clip = entry.clip;
-        entry.valid = false;
         m_flagHead = (m_flagHead + 1u) % kMaxFlagEntries;
         --m_flagCount;
     }
+}
 
+void VU1Interpreter::commitScalars()
+{
+    uint64_t next = UINT64_MAX;
     if (m_fdiv.valid && m_fdiv.readyCycle <= m_cycle)
     {
+        // FSSET overwrites the sticky D/I bits, so every flag result due before this one goes first.
+        const uint64_t now = m_cycle;
+        m_cycle = m_fdiv.readyCycle;
+        retireFlags();
+        m_cycle = now;
         m_state.q = m_fdiv.value;
         const uint32_t currentDi = m_fdiv.statusDi & 0x30u;
         m_state.status = (m_state.status & 0xFCFu) | currentDi | (currentDi << 6);
         m_fdiv = {};
     }
     else if (m_fdiv.valid)
-        keep(m_fdiv.readyCycle);
+        next = m_fdiv.readyCycle;
 
+    uint64_t newestP = 0;
     for (ScalarPipelineEntry &entry : m_efu)
     {
-        if (entry.valid && entry.readyCycle <= m_cycle)
+        if (!entry.valid)
+            continue;
+        if (entry.readyCycle > m_cycle)
         {
+            next = std::min(next, entry.readyCycle);
+            continue;
+        }
+        if (entry.readyCycle >= newestP)
+        {
+            newestP = entry.readyCycle;
             m_state.p = entry.value;
-            entry = {};
         }
-        else if (entry.valid)
-            keep(entry.readyCycle);
+        entry = {};
     }
-
-    if (m_storeCount != 0u)
-    for (PendingStore &store : m_storePipeline)
-    {
-        if (!store.valid)
-            continue;
-        if (store.readyCycle > m_cycle)
-        {
-            keep(store.readyCycle);
-            continue;
-        }
-        if (m_activeVuData && store.address + 16u <= m_activeVuDataSize)
-        {
-            uint32_t oldWords[4]{};
-            std::memcpy(oldWords, m_activeVuData + store.address, sizeof(oldWords));
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((store.laneMask & laneForComponent(component)) != 0u)
-                    oldWords[component] = store.words[component];
-            }
-            std::memcpy(m_activeVuData + store.address, oldWords, sizeof(oldWords));
-        }
-        store.valid = false;
-        --m_storeCount;
-    }
-
-    m_nextCommitCycle = next;
+    m_nextScalarCycle = next;
 }
 
-void VU1Interpreter::progressXgkick()
+// PATH1 moves one qword every two cycles. The transfer is replayed in bulk whenever something could
+// observe it: a store to VU memory, another XGKICK, or the end of the program.
+void VU1Interpreter::advanceXgkick(uint64_t targetCycle)
 {
-    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)
+    if (!m_xgkick.active || targetCycle <= m_xgkick.syncedCycle)
         return;
-
-    ++m_xgkick.cycleCredit;
-    while (m_xgkick.active && m_xgkick.cycleCredit >= 2u)
+    const uint64_t credit = m_xgkick.cycleCredit + (targetCycle - m_xgkick.syncedCycle);
+    m_xgkick.syncedCycle = targetCycle;
+    m_xgkick.cycleCredit = static_cast<uint32_t>(credit & 1u);
+    uint64_t qwords = credit / 2u;
+    while (m_xgkick.active && qwords != 0u)
     {
-        m_xgkick.cycleCredit -= 2u;
-        if (m_xgkick.copiedBytes > XgkickPipeline::kBufferSize - 16u)
+        const uint32_t offset = m_xgkick.copiedBytes;
+        if (offset > XgkickPipeline::kBufferSize - 16u)
         {
             reportReservedInstruction(false, 0xFFFFFFFBu);
             m_xgkick.active = false;
             return;
         }
 
-        const uint32_t qwordOffset = m_xgkick.copiedBytes;
-        for (uint32_t i = 0; i < 16u; ++i)
+        const bool atTag = m_xgkick.currentTagEnd == 0u;
+        uint32_t bytes = atTag ? 16u : static_cast<uint32_t>(std::min<uint64_t>(qwords * 16u, m_xgkick.currentTagEnd - offset));
+        qwords -= (bytes + 15u) / 16u;
+        for (uint32_t copied = 0; copied < bytes;)
         {
-            const uint32_t source = (m_xgkick.sourceAddress + m_xgkick.copiedBytes + i) % m_activeVuDataSize;
-            m_xgkickPacket[m_xgkick.copiedBytes + i] = m_activeVuData[source];
+            const uint32_t source = (m_xgkick.sourceAddress + offset + copied) % m_activeVuDataSize;
+            const uint32_t chunk = std::min(bytes - copied, m_activeVuDataSize - source);
+            std::memcpy(m_xgkickPacket.data() + offset + copied, m_activeVuData + source, chunk);
+            copied += chunk;
         }
-        m_xgkick.copiedBytes += 16u;
+        m_xgkick.copiedBytes += bytes;
 
-        if (m_xgkick.currentTagEnd == 0u)
+        if (atTag)
         {
             uint64_t tagLo = 0;
-            std::memcpy(&tagLo, m_xgkickPacket.data() + qwordOffset, sizeof(tagLo));
+            std::memcpy(&tagLo, m_xgkickPacket.data() + offset, sizeof(tagLo));
             const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
             const uint32_t format = static_cast<uint32_t>((tagLo >> 58) & 0x3u);
             uint32_t nreg = static_cast<uint32_t>((tagLo >> 60) & 0xFu);
@@ -777,22 +735,16 @@ void VU1Interpreter::progressXgkick()
                 tagBytes += static_cast<uint64_t>(nloop) * nreg * 16u;
             else if (format == 1u)
                 tagBytes += ((static_cast<uint64_t>(nloop) * nreg + 1u) & ~1ull) * 8u;
-            else if (format == 2u || format == 3u) // FLG=3 ("disabled" in the GS manual) behaves exactly like IMAGE: NLOOP qwords of image data.
+            else // FLG=3 ("disabled" in the GS manual) behaves exactly like IMAGE: NLOOP qwords of image data.
                 tagBytes += static_cast<uint64_t>(nloop) * 16u;
-            else
-            {
-                reportReservedInstruction(false, 0xFFFFFFF8u);
-                m_xgkick.active = false;
-                return;
-            }
 
-            if (tagBytes > XgkickPipeline::kBufferSize - qwordOffset)
+            if (tagBytes > XgkickPipeline::kBufferSize - offset)
             {
                 reportReservedInstruction(false, 0xFFFFFFFBu);
                 m_xgkick.active = false;
                 return;
             }
-            m_xgkick.currentTagEnd = qwordOffset + static_cast<uint32_t>(tagBytes);
+            m_xgkick.currentTagEnd = offset + static_cast<uint32_t>(tagBytes);
             m_xgkick.currentTagEop = ((tagLo >> 15) & 1u) != 0u;
             if (m_xgkick.currentTagEop)
                 m_xgkick.totalBytes = m_xgkick.currentTagEnd;
@@ -834,141 +786,75 @@ void VU1Interpreter::startXgkick(uint32_t qwordAddress)
     m_xgkick.active = true;
     m_xgkick.sourceAddress = sourceAddress;
     m_xgkick.cycleCredit = 1u; // XGKICK's issue cycle counts toward PATH1.
-    m_xgkick.issueCycle = m_cycle;
-}
-
-void VU1Interpreter::advanceOneCycle()
-{
-    ++m_cycle;
-    m_state.cycles = m_cycle;
-    // LSU commits become visible at the cycle boundary before PATH1 consumes
-    // its next qword from VU memory.
-    commitReadyPipelines();
-    progressXgkick();
-}
-
-void VU1Interpreter::advanceTo(uint64_t targetCycle)
-{
-    while (m_cycle < targetCycle)
-    {
-        // Without an XGKICK in flight nothing happens until the next queued commit, so jump to it.
-        if (!m_xgkick.active)
-        {
-            const uint64_t next = std::max(m_cycle + 1u, std::min(targetCycle, m_nextCommitCycle));
-            m_cycle = next - 1u;
-        }
-        advanceOneCycle();
-    }
-}
-
-bool VU1Interpreter::pipelinesPending() const
-{
-    if (m_fdiv.valid || m_xgkick.active)
-        return true;
-    for (const ScalarPipelineEntry &entry : m_efu)
-        if (entry.valid)
-            return true;
-    for (const FlagPipelineEntry &entry : m_flagPipeline)
-        if (entry.valid)
-            return true;
-    for (const PendingStore &store : m_storePipeline)
-        if (store.valid)
-            return true;
-    return false;
+    m_xgkick.syncedCycle = m_cycle;
 }
 
 void VU1Interpreter::flushPipelines()
 {
-    while (pipelinesPending())
-        advanceOneCycle();
+    while (m_xgkick.active)
+        advanceXgkick(++m_cycle);
+    if (m_flagCount != 0u)
+        m_cycle = std::max(m_cycle, m_flagPipeline[(m_flagHead + m_flagCount - 1u) % kMaxFlagEntries].issueCycle + kFmacLatency);
+    if (m_fdiv.valid)
+        m_cycle = std::max(m_cycle, m_fdiv.readyCycle);
+    for (const ScalarPipelineEntry &entry : m_efu)
+        if (entry.valid)
+            m_cycle = std::max(m_cycle, entry.readyCycle);
+    commitScalars();
+    retireFlags();
 }
 
 uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
 {
     uint64_t ready = m_cycle;
-    const InstructionUsage *usages[2] = {
-        &decoded.upperUsage,
-        &decoded.lowerUsage};
-    for (const InstructionUsage *usage : usages)
+    const uint32_t now = static_cast<uint32_t>(m_cycle - m_readyBase);
+    __m128i latest = _mm_setzero_si128();
+    for (uint32_t index = 0; index < decoded.interlockVfCount; ++index)
     {
-        if (!usage)
-            continue;
-        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
-        {
-            const VfAccess &access = usage->vfRead[index];
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((access.lanes & laneForComponent(component)) != 0u)
-                    ready = std::max(ready, m_vfReady[access.reg][component]);
-            }
-        }
-        for (uint32_t pending = usage->viRead & 0xFFFEu; pending != 0u; pending &= pending - 1u)
-            ready = std::max(ready, m_viReady[std::countr_zero(pending)]);
-        if (usage->accRead != 0u)
-        {
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((usage->accRead & laneForComponent(component)) != 0u)
-                    ready = std::max(ready, m_accReady[component]);
-            }
-        }
+        const VfAccess access = decoded.interlockVf[index];
+        latest = _mm_max_epu32(latest, _mm_and_si128(_mm_load_si128(reinterpret_cast<const __m128i *>(m_vfReady[access.reg].data())),
+                                                     _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[access.lanes]))));
     }
+    if (_mm_movemask_epi8(_mm_cmpgt_epi32(latest, _mm_set1_epi32(static_cast<int>(now)))) != 0)
+    {
+        latest = _mm_max_epu32(latest, _mm_shuffle_epi32(latest, _MM_SHUFFLE(1, 0, 3, 2)));
+        latest = _mm_max_epu32(latest, _mm_shuffle_epi32(latest, _MM_SHUFFLE(2, 3, 0, 1)));
+        ready = m_readyBase + static_cast<uint32_t>(_mm_cvtsi128_si32(latest));
+    }
+    for (uint32_t pending = decoded.interlockVi; pending != 0u; pending &= pending - 1u)
+        ready = std::max(ready, m_readyBase + m_viReady[std::countr_zero(pending)]);
 
-    if (decoded.lowerUsage.pipeline == PipelineFdiv && m_fdiv.valid)
+    if (!decoded.usesSlowUnit)
+        return ready;
+    if ((decoded.lowerUsage.pipeline == PipelineFdiv || decoded.lowerUsage.waitQ) && m_fdiv.valid)
         ready = std::max(ready, m_fdiv.readyCycle);
     if (decoded.lowerUsage.pipeline == PipelineEfu)
         ready = std::max(ready, m_efuResourceReady);
-    if (decoded.lowerUsage.waitQ && m_fdiv.valid)
-        ready = std::max(ready, m_fdiv.readyCycle);
     if (decoded.lowerUsage.waitP)
     {
         for (const ScalarPipelineEntry &entry : m_efu)
             if (entry.valid)
                 ready = std::max(ready, entry.readyCycle);
     }
-    if (decoded.lowerUsage.pipeline == PipelineXgkick && m_xgkick.active)
-        ready = std::max(ready, m_cycle + 1u);
     return ready;
 }
 
 void VU1Interpreter::markPairWrites(const DecodedInstructionPair &decoded)
 {
-    const VfAccess lowerWrite = decoded.lowerUsage.vfWrite;
-    if (lowerWrite.reg != 0u &&
-        decoded.suppressedLowerVf != lowerWrite.reg)
+    const uint32_t now = static_cast<uint32_t>(m_cycle - m_readyBase);
+    const auto mark = [&](const VfAccess &write, const InstructionUsage &usage)
     {
-        const uint32_t latency = decoded.lowerUsage.vfLatency != 0u
-                                     ? decoded.lowerUsage.vfLatency
-                                     : decoded.lowerUsage.latency;
-        for (uint32_t component = 0; component < 4u; ++component)
-        {
-            if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
-                m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
-        }
-    }
-
-    const VfAccess upperWrite = decoded.upperUsage.vfWrite;
-    if (upperWrite.reg != 0u)
-    {
-        const uint32_t latency = decoded.upperUsage.vfLatency != 0u
-                                     ? decoded.upperUsage.vfLatency
-                                     : decoded.upperUsage.latency;
-        for (uint32_t component = 0; component < 4u; ++component)
-        {
-            if ((upperWrite.lanes & laneForComponent(component)) != 0u)
-                m_vfReady[upperWrite.reg][component] = m_cycle + latency;
-        }
-    }
-
+        const uint32_t ready = now + (usage.vfLatency != 0u ? usage.vfLatency : usage.latency);
+        __m128i *const target = reinterpret_cast<__m128i *>(m_vfReady[write.reg].data());
+        _mm_store_si128(target, _mm_blendv_epi8(_mm_load_si128(target), _mm_set1_epi32(static_cast<int>(ready)),
+                                                _mm_load_si128(reinterpret_cast<const __m128i *>(kDestMask[write.lanes]))));
+    };
+    if (decoded.lowerUsage.vfWrite.reg != 0u && decoded.suppressedLowerVf != decoded.lowerUsage.vfWrite.reg)
+        mark(decoded.lowerUsage.vfWrite, decoded.lowerUsage);
+    if (decoded.upperUsage.vfWrite.reg != 0u)
+        mark(decoded.upperUsage.vfWrite, decoded.upperUsage);
     for (uint32_t pending = decoded.lowerUsage.viWrite & 0xFFFEu; pending != 0u; pending &= pending - 1u)
-    {
-        m_viReady[std::countr_zero(pending)] = m_cycle + (decoded.lowerUsage.viLatency != 0u ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency);
-    }
-    for (uint32_t component = 0; component < 4u; ++component)
-    {
-        if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
-            m_accReady[component] = m_cycle + kAccForwardLatency;
-    }
+        m_viReady[std::countr_zero(pending)] = now + (decoded.lowerUsage.viLatency != 0u ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency);
 }
 
 VU1Interpreter::InstructionUsage VU1Interpreter::decodeUpperUsage(uint32_t upper) const
@@ -1426,6 +1312,23 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::decodeInstructionPair(con
         if (decoded.lowerUsage.vfWrite.reg == upperWriteReg)
             decoded.suppressedLowerVf = upperWriteReg;
     }
+
+    decoded.reserved = decoded.upperUsage.reserved || decoded.lowerUsage.reserved;
+    decoded.upperHandler = selectUpperHandler(decoded.upper);
+    decoded.hasLower = !decoded.iBit && decoded.lower != 0u && decoded.lower != 0x8000033Cu;
+    decoded.hasControlBits = decoded.eBit || decoded.dBit || decoded.tBit;
+    for (const InstructionUsage *usage : {&decoded.upperUsage, &decoded.lowerUsage})
+        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+            if (usage->vfRead[index].reg != 0u)
+                decoded.interlockVf[decoded.interlockVfCount++] = usage->vfRead[index];
+    decoded.interlockVi = decoded.lowerUsage.viRead & 0xFFFEu;
+    if (decoded.hasLower)
+    {
+        const uint32_t opHi = decoded.lower >> 25;
+        decoded.readsFlags = opHi >= 0x10u && opHi <= 0x1Cu && opHi != 0x11u && opHi != 0x15u;
+        decoded.usesSlowUnit = decoded.lowerUsage.pipeline == PipelineFdiv || decoded.lowerUsage.pipeline == PipelineEfu ||
+                               decoded.lowerUsage.pipeline == PipelineXgkick || decoded.lowerUsage.waitQ || decoded.lowerUsage.waitP;
+    }
     return decoded;
 }
 
@@ -1443,17 +1346,15 @@ void VU1Interpreter::rebuildDecodedCodeCache(const uint8_t *vuCode, uint32_t cod
     m_decodedCodeCacheValid = true;
 }
 
-const VU1Interpreter::DecodedInstructionPair &VU1Interpreter::getDecodedInstructionPairForPc(
-    const uint8_t *vuCode, uint32_t codeSize, PS2Memory *memory, uint32_t pc)
+// The decoded copy of the unit's own micro memory, or null when the code lives elsewhere. Micro memory
+// cannot change while a program runs, so one check per run is enough.
+const VU1Interpreter::DecodedInstructionPair *VU1Interpreter::decodedCacheFor(const uint8_t *vuCode, uint32_t codeSize, PS2Memory *memory)
 {
-    if ((pc & 7u) != 0u)
-        return m_uncachedPair = decodeInstructionPair(vuCode, pc);
-
-    const bool trackedVu1Code = memory != nullptr &&
-                                ((m_unit == Unit::VU1 && vuCode == memory->getVU1Code()) ||
-                                 (m_unit == Unit::VU0 && vuCode == memory->getVU0Code()));
-    if (!trackedVu1Code)
-        return m_uncachedPair = decodeInstructionPair(vuCode, pc);
+    const bool tracked = memory != nullptr &&
+                         ((m_unit == Unit::VU1 && vuCode == memory->getVU1Code()) ||
+                          (m_unit == Unit::VU0 && vuCode == memory->getVU0Code()));
+    if (!tracked)
+        return nullptr;
 
     const uint64_t generation = m_unit == Unit::VU1 ? memory->getVU1CodeGeneration() : memory->getVU0CodeGeneration();
     if (!m_decodedCodeCacheValid ||
@@ -1464,10 +1365,7 @@ const VU1Interpreter::DecodedInstructionPair &VU1Interpreter::getDecodedInstruct
     {
         rebuildDecodedCodeCache(vuCode, codeSize, memory, generation);
     }
-    const uint32_t pairIndex = pc / 8u;
-    if (pairIndex >= kMaxDecodedPairs)
-        return m_uncachedPair = decodeInstructionPair(vuCode, pc);
-    return m_decodedCodeCache[pairIndex];
+    return m_decodedCodeCache.data();
 }
 
 void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
@@ -1530,33 +1428,58 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     const int previousRoundingMode = std::fegetround();
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
     const uint64_t budgetEnd = m_cycle + maxCycles;
+    if (m_cycle - m_readyBase > 0x40000000u) // keep the 32-bit scoreboard far from wrapping
+    {
+        m_vfReady = {};
+        m_viReady = {};
+        m_readyBase = m_cycle;
+    }
+    const DecodedInstructionPair *const cache = decodedCacheFor(vuCode, codeSize, memory);
     bool programEnded = false;
+    const auto issueUpper = [this](const DecodedInstructionPair &pair)
+    {
+        if (!pair.upperHandler)
+            return;
+        if (m_exactFmacOnly)
+            execUpper(pair.upper);
+        else
+            pair.upperHandler(*this, pair.upper);
+    };
     while (m_cycle < budgetEnd && !m_stopRequested)
     {
-        commitReadyPipelines();
+        if (m_cycle >= m_nextScalarCycle)
+            commitScalars();
         if (m_state.pc + 8u > codeSize)
             break;
 
-        const DecodedInstructionPair &decoded = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);
-        if (decoded.upperUsage.reserved || decoded.lowerUsage.reserved)
+        const uint32_t pairIndex = m_state.pc / 8u;
+        const DecodedInstructionPair &decoded = cache && (m_state.pc & 7u) == 0u && pairIndex < kMaxDecodedPairs
+                                                    ? cache[pairIndex]
+                                                    : (m_uncachedPair = decodeInstructionPair(vuCode, m_state.pc));
+        if (decoded.reserved)
         {
             reportReservedInstruction(decoded.upperUsage.reserved, decoded.upperUsage.reserved ? decoded.upper : decoded.lower);
             break;
         }
 
-        uint64_t readyCycle = calculatePairReadyCycle(decoded);
-        while (readyCycle > m_cycle)
+        if (const uint64_t readyCycle = calculatePairReadyCycle(decoded); readyCycle > m_cycle)
         {
-            if (readyCycle >= budgetEnd)
-            {
-                advanceTo(budgetEnd);
+            m_cycle = std::min(readyCycle, budgetEnd);
+            if (m_cycle >= m_nextScalarCycle)
+                commitScalars();
+            if (m_cycle >= budgetEnd)
                 break;
-            }
-            advanceTo(readyCycle);
-            readyCycle = calculatePairReadyCycle(decoded);
         }
-        if (m_cycle >= budgetEnd)
-            break;
+        if (m_xgkick.active && decoded.lowerUsage.pipeline == PipelineXgkick)
+        {
+            advanceXgkick(m_cycle);
+            while (m_xgkick.active && m_cycle < budgetEnd)
+                advanceXgkick(++m_cycle);
+            if (m_cycle >= m_nextScalarCycle)
+                commitScalars();
+            if (m_cycle >= budgetEnd)
+                break;
+        }
 
         uint8_t writtenVi = 0u;
         int32_t oldVi = 0;
@@ -1566,11 +1489,14 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             oldVi = m_state.vi[writtenVi];
         }
 
+        if (decoded.readsFlags)
+            retireFlags();
+
         // VF, VI and ACC results are written at issue. Every reader interlocks until the producer's
         // latency has elapsed (calculatePairReadyCycle), so no instruction can observe them early.
         if (decoded.iBit)
         {
-            execUpper(decoded.upper);
+            issueUpper(decoded);
             float immediate = 0.0f;
             std::memcpy(&immediate, &decoded.lower, sizeof(immediate));
             m_state.i = normalizeOperand(immediate);
@@ -1582,7 +1508,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             std::memcpy(oldVf,
                         m_state.vf[decoded.upperVfShadowReg],
                         sizeof(oldVf));
-            execUpper(decoded.upper);
+            issueUpper(decoded);
             std::memcpy(upperVf,
                         m_state.vf[decoded.upperVfShadowReg],
                         sizeof(upperVf));
@@ -1596,8 +1522,9 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         }
         else
         {
-            execUpper(decoded.upper);
-            execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
+            issueUpper(decoded);
+            if (decoded.hasLower)
+                execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
         }
 
         m_viBranchBackupValid = false;
@@ -1606,10 +1533,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead)
             recordViWriteForBranch(writtenVi, oldVi);
 
-        m_state.vf[0][0] = 0.0f;
-        m_state.vf[0][1] = 0.0f;
-        m_state.vf[0][2] = 0.0f;
-        m_state.vf[0][3] = 1.0f;
+        _mm_storeu_ps(m_state.vf[0], _mm_setr_ps(0.0f, 0.0f, 0.0f, 1.0f));
         m_state.vi[0] = 0;
 
         uint32_t nextPc = m_state.pc + 8u;
@@ -1630,39 +1554,45 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             }
         }
 
-        const bool dHalt = decoded.dBit && m_state.dBitEnabled;
-        const bool tHalt = decoded.tBit && m_state.tBitEnabled;
-        const bool haltBit = dHalt || tHalt;
-        const bool haltBranch = haltBit && decoded.lowerUsage.pipeline == PipelineBranch;
+        if (decoded.hasControlBits || m_state.ebit || m_state.haltAfterDelaySlot)
+        {
+            const bool dHalt = decoded.dBit && m_state.dBitEnabled;
+            const bool tHalt = decoded.tBit && m_state.tBitEnabled;
+            const bool haltBit = dHalt || tHalt;
+            const bool haltBranch = haltBit && decoded.lowerUsage.pipeline == PipelineBranch;
 
-        if (m_state.haltAfterDelaySlot)
-        {
-            m_state.stoppedByD = m_pendingHaltD;
-            m_state.stoppedByT = m_pendingHaltT;
-            programEnded = true;
-        }
-        else if (m_state.ebit)
-            programEnded = true;
-        else if (haltBit && !haltBranch)
-        {
-            m_state.stoppedByD = dHalt;
-            m_state.stoppedByT = tHalt;
-            programEnded = true;
-        }
-        else if (decoded.eBit)
-            m_state.ebit = true;
-        else if (haltBranch)
-        {
-            m_state.haltAfterDelaySlot = true;
-            m_pendingHaltD = dHalt;
-            m_pendingHaltT = tHalt;
+            if (m_state.haltAfterDelaySlot)
+            {
+                m_state.stoppedByD = m_pendingHaltD;
+                m_state.stoppedByT = m_pendingHaltT;
+                programEnded = true;
+            }
+            else if (m_state.ebit)
+                programEnded = true;
+            else if (haltBit && !haltBranch)
+            {
+                m_state.stoppedByD = dHalt;
+                m_state.stoppedByT = tHalt;
+                programEnded = true;
+            }
+            else if (decoded.eBit)
+                m_state.ebit = true;
+            else if (haltBranch)
+            {
+                m_state.haltAfterDelaySlot = true;
+                m_pendingHaltD = dHalt;
+                m_pendingHaltT = tHalt;
+            }
         }
 
-        advanceOneCycle();
+        ++m_cycle;
         if (programEnded)
             break;
     }
 
+    advanceXgkick(m_cycle);
+    commitScalars();
+    retireFlags();
     if (programEnded)
     {
         flushPipelines();

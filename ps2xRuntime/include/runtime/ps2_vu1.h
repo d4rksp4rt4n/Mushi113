@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstring>
+#include <smmintrin.h>
 #include <cstdint>
 
 class GS;
@@ -105,6 +106,8 @@ private:
         bool reserved = false;
     };
 
+    using UpperHandler = void (*)(VU1Interpreter &, uint32_t);
+
     struct DecodedInstructionPair
     {
         uint32_t lower = 0;
@@ -118,21 +121,35 @@ private:
         bool tBit = false;
         uint8_t upperVfShadowReg = 0;
         uint8_t suppressedLowerVf = 0;
+
+        // Derived at decode time so the issue loop does not have to walk the usages.
+        UpperHandler upperHandler = nullptr; // null for NOP
+        std::array<VfAccess, 4> interlockVf{};
+        uint8_t interlockVfCount = 0;
+        uint16_t interlockVi = 0;
+        bool hasLower = false;
+        bool readsFlags = false;     // FSxx / FMxx / FCxx: queued flag results must be retired first
+        bool usesSlowUnit = false;   // FDIV / EFU / XGKICK / WAITQ / WAITP
+        bool hasControlBits = false; // E, D or T
+        bool reserved = false;
+    };
+
+    enum FlagWrite : uint32_t
+    {
+        FlagWriteMac = 1u,
+        FlagWriteStatus = 2u, // current status bits, accumulated into the sticky ones
+        FlagWriteSticky = 4u, // FSSET
+        FlagWriteClip = 8u
     };
 
     struct FlagPipelineEntry
     {
-        uint64_t readyCycle = 0;
-        uint64_t issueCycle = 0;
-        uint32_t mac = 0;
-        uint32_t status = 0;
-        uint32_t extraSticky = 0;
-        uint32_t clip = 0;
-        bool valid = false;
-        bool writesMac = false;
-        bool writesStatus = false;
-        bool writesSticky = false;
-        bool writesClip = false;
+        uint64_t issueCycle;
+        uint32_t writes; // FlagWrite bits
+        uint32_t mac;
+        uint32_t status;
+        uint32_t extraSticky;
+        uint32_t clip;
     };
 
     struct ScalarPipelineEntry
@@ -140,15 +157,6 @@ private:
         uint64_t readyCycle = 0;
         float value = 0.0f;
         uint32_t statusDi = 0;
-        bool valid = false;
-    };
-
-    struct PendingStore
-    {
-        uint64_t readyCycle = 0;
-        uint32_t address = 0;
-        std::array<uint32_t, 4> words{};
-        uint8_t laneMask = 0;
         bool valid = false;
     };
 
@@ -160,15 +168,13 @@ private:
         uint32_t copiedBytes = 0;
         uint32_t currentTagEnd = 0;
         uint32_t cycleCredit = 0;
-        uint64_t issueCycle = 0;
+        uint64_t syncedCycle = 0; // PATH1 progress is accounted up to this cycle
         bool active = false;
         bool currentTagEop = false;
     };
 
     static constexpr uint32_t kFmacLatency = 4u;
-    static constexpr uint32_t kAccForwardLatency = 1u;
-    static constexpr uint32_t kMaxFlagEntries = 8u;
-    static constexpr uint32_t kMaxPendingStores = 8u;
+    static constexpr uint32_t kMaxFlagEntries = 16u; // at most 2 per cycle for 4 cycles in flight; the rest are retired lazily
     static constexpr uint32_t kMaxDecodedPairs = 0x4000u / 8u;
 
     Unit m_unit;
@@ -184,21 +190,20 @@ private:
     bool m_exactFmacOnly = false;
     uint32_t m_flagHead = 0;
     uint32_t m_flagCount = 0;
-    uint32_t m_storeCount = 0;
     ScalarPipelineEntry m_fdiv{};
     std::array<ScalarPipelineEntry, 2> m_efu{};
-    std::array<PendingStore, kMaxPendingStores> m_storePipeline{};
     XgkickPipeline m_xgkick{};
     // Kept outside XgkickPipeline so resetting the pipeline (every XGKICK/MSCAL) does not clear 64 KB;
     // only bytes [0, copiedBytes) are read, and they are written first.
     std::array<uint8_t, XgkickPipeline::kBufferSize> m_xgkickPacket{};
-    std::array<std::array<uint64_t, 4>, 32> m_vfReady{};
-    std::array<uint64_t, 16> m_viReady{};
-    std::array<uint64_t, 4> m_accReady{};
+    // Interlock scoreboard, in cycles relative to m_readyBase. ACC forwards to the next pair and never stalls.
+    alignas(16) std::array<std::array<uint32_t, 4>, 32> m_vfReady{};
+    std::array<uint32_t, 16> m_viReady{};
+    uint64_t m_readyBase = 0;
 
     uint64_t m_cycle = 0;
     uint64_t m_efuResourceReady = 0;
-    uint64_t m_nextCommitCycle = 0; // earliest readyCycle of any queued entry (commit fast path)
+    uint64_t m_nextScalarCycle = UINT64_MAX; // earliest readyCycle of a pending Q or P
     uint32_t m_workingClip = 0;
     uint32_t m_currentUpperInstruction = 0;
     int32_t m_viBranchBackupValue = 0;
@@ -223,7 +228,6 @@ private:
     static uint8_t vfReadLanes(const InstructionUsage &usage, uint8_t reg);
     DecodedInstructionPair decodeInstructionPair(const uint8_t *vuCode, uint32_t pc) const;
     DecodedInstructionPair m_uncachedPair{}; // backing store for pairs decoded outside the cache
-    const DecodedInstructionPair &getDecodedInstructionPairForPc(const uint8_t *vuCode, uint32_t codeSize, PS2Memory *memory, uint32_t pc);
     void rebuildDecodedCodeCache(const uint8_t *vuCode, uint32_t codeSize, const PS2Memory *memory, uint64_t generation);
 
     void execUpper(uint32_t instr);
@@ -238,26 +242,47 @@ private:
     uint8_t normalizeFmacExactResult(float &value, long double exactResult) const;
     uint32_t calculateFmacProductSticky(uint8_t dest) const;
     void updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest, uint32_t extraSticky);
-    FlagPipelineEntry *pushFlagEntry();
-    bool execUpperFast(uint32_t instr);
+    // Every flag result has the same latency, so entries complete in issue order: a ring is enough.
+    // The caller fills in the fields its FlagWrite bits name.
+    FlagPipelineEntry *pushFlagEntry(uint32_t writes)
+    {
+        if (m_flagCount == kMaxFlagEntries)
+        {
+            retireFlags();
+            if (m_flagCount == kMaxFlagEntries)
+                return nullptr;
+        }
+        FlagPipelineEntry &entry = m_flagPipeline[(m_flagHead + m_flagCount++) % kMaxFlagEntries];
+        entry.issueCycle = m_cycle;
+        entry.writes = writes;
+        return &entry;
+    }
+    static UpperHandler selectUpperHandler(uint32_t instr);
+    static void upperGeneric(VU1Interpreter &vu, uint32_t instr);
+    static void storeLanes(float *target, __m128 value, uint32_t dest);
+    template <bool IsMax, int Source>
+    static void upperMinMax(VU1Interpreter &vu, uint32_t instr);
+    template <int FractionBits, bool ToFloat>
+    static void upperConvert(VU1Interpreter &vu, uint32_t instr);
+    template <int Kind, int Source, bool ToAcc>
+    static void upperFmac(VU1Interpreter &vu, uint32_t instr);
     void queueFsset(uint16_t immediate);
     void queueClip(uint32_t clip);
     void queueFcset(uint32_t clip);
     void queueQ(float value, uint32_t latency, uint32_t statusDi);
     void queueP(float value, uint32_t latency);
-    void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);
+    void storeQuad(uint32_t address, const uint32_t words[4], uint8_t laneMask);
     void startXgkick(uint32_t qwordAddress);
 
     void resetScheduler();
-    void commitReadyPipelines();
-    void advanceOneCycle();
-    void advanceTo(uint64_t targetCycle);
+    void retireFlags();                      // apply queued flag results that are due
+    void commitScalars();                    // make due Q and P results visible
+    void advanceXgkick(uint64_t targetCycle); // let PATH1 catch up to targetCycle
     void flushPipelines();
-    void progressXgkick();
     void finishXgkick();
     uint64_t calculatePairReadyCycle(const DecodedInstructionPair &decoded) const;
     void markPairWrites(const DecodedInstructionPair &decoded);
-    bool pipelinesPending() const;
+    const DecodedInstructionPair *decodedCacheFor(const uint8_t *vuCode, uint32_t codeSize, PS2Memory *memory);
 
     // Hot (every FMAC operand): defined inline. Denormals read as signed zero, exponent 255 as +-max.
     float normalizeOperand(float value) const
