@@ -521,6 +521,7 @@ namespace ps2_syscalls
         }
 
         sp &= ~0xFu;
+        g_main_stack_base = stack == 0xFFFFFFFFu ? 0u : stack;
         if (stack == 0xFFFFFFFFu)
         {
             initialStack = sp;
@@ -528,8 +529,7 @@ namespace ps2_syscalls
         else if (stack != 0u)
         {
             initialStack = stack;
-            // Real interrupt handlers run on the kernel stack; ours borrow guest RAM, which must not
-            // overlap this stack (SLPS-20488 puts it at 0x1F80000-0x2000000, and vsync clobbered it).
+            // Interrupt handlers run on stacks in guest RAM, which must not overlap this one.
             runtime->excludeAsyncCallbackStackRegion(stack, sp);
         }
 
@@ -545,19 +545,20 @@ namespace ps2_syscalls
 
         const uint32_t heapBase = (heapBaseRaw + 0xFu) & ~0xFu;
 
-        // Silent Hill and other games often pass -1 (0xFFFFFFFF) to mean "rest of RAM".
+        // Silent Hill and other games often pass -1 (0xFFFFFFFF) to mean "rest of RAM": up to the main stack.
         static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
-        uint32_t heapLimit = kDefaultGuestHeapEnd;
+        const uint32_t maxHeapLimit = g_main_stack_base > heapBase ? std::min(g_main_stack_base, PS2_RAM_SIZE) : kDefaultGuestHeapEnd;
+        uint32_t heapLimit = maxHeapLimit;
 
         if (heapSize != 0u && heapSize != 0xFFFFFFFFu)
         {
             const uint64_t candidate = static_cast<uint64_t>(heapBase) + static_cast<uint64_t>(heapSize);
-            heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, kDefaultGuestHeapEnd));
+            heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, maxHeapLimit));
         }
 
         if (heapLimit <= heapBase)
         {
-            heapLimit = kDefaultGuestHeapEnd;
+            heapLimit = maxHeapLimit;
         }
 
         if (runtime)

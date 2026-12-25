@@ -922,6 +922,24 @@ void register_ps2_runtime_kernel_tests()
             t.Equals(reused, heapBase, "guestFree should make the head block reusable");
         });
 
+        tc.Run("a heap sized 'rest of RAM' reaches up to the main stack", [](TestCase &t)
+        {
+            TestEnv env;
+
+            // What SLPS-20488 asks for: a 512 KB stack at the top of RAM, and everything below it as heap.
+            setRegU32(env.ctx, 5, 0x01F80000u);
+            setRegU32(env.ctx, 6, 0x00080000u);
+            t.IsTrue(callSyscall(0x3Cu, env.rdram.data(), &env.ctx, &env.runtime), "SetupThread syscall should dispatch");
+            setRegU32(env.ctx, 4, 0x018F76E0u);
+            setRegU32(env.ctx, 5, 0xFFFFFFFFu);
+            t.IsTrue(callSyscall(0x3Du, env.rdram.data(), &env.ctx, &env.runtime), "SetupHeap syscall should dispatch");
+            t.IsTrue(callSyscall(0x3Eu, env.rdram.data(), &env.ctx, &env.runtime), "EndOfHeap syscall should dispatch");
+            t.Equals(static_cast<uint32_t>(getRegS32(env.ctx, 2)), 0x01F80000u, "the heap should end where the stack starts");
+            t.IsTrue(env.runtime.guestMalloc(0x01F80000u - 0x018F76E0u, 16u) != 0u, "all of it should be allocatable");
+            const uint32_t callbackSp = env.runtime.reserveAsyncCallbackStack(0x4000u, 16u);
+            t.IsTrue(callbackSp > 0x000B1000u && callbackSp < 0x00100000u, "callback stacks should stay in kernel memory");
+        });
+
         tc.Run("memalign stubs allocate aligned guest memory", [](TestCase &t)
         {
             TestEnv env;
