@@ -28,7 +28,6 @@ namespace ps2_stubs
 
     struct MemoryCardDebugSnapshot
     {
-        int32_t nextFd = 0;
         int32_t lastCmd = 0;
         int32_t lastResult = 0;
         int32_t cvFileCursor = 0;

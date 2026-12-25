@@ -1882,10 +1882,9 @@ namespace
 
         const ps2_stubs::MemoryCardDebugSnapshot mc = ps2_stubs::getMemoryCardDebugSnapshot();
         ImGui::SeparatorText("Memory card state");
-        ImGui::Text("lastCmd=0x%X lastResult=%d nextFd=%d cvCursor=%d openFiles=%zu",
+        ImGui::Text("lastCmd=0x%X lastResult=%d cvCursor=%d openFiles=%zu",
                     mc.lastCmd,
                     mc.lastResult,
-                    mc.nextFd,
                     mc.cvFileCursor,
                     mc.openFiles.size());
 

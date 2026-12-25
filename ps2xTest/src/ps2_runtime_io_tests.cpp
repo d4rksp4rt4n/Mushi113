@@ -500,7 +500,7 @@ void register_ps2_runtime_io_tests()
             t.Equals(getRegS32(&test.ctx, 2), 0, "sceMcOpen should dispatch successfully");
 
             const int32_t fd = syncMc(test.rdram, &cmd);
-            t.IsTrue(fd > 0, "sceMcOpen should produce a positive descriptor in sceMcSync");
+            t.Equals(fd, 0, "sceMcOpen should hand out the lowest free descriptor, starting at 0");
             t.Equals(cmd, 0x02, "sceMcSync should report OPEN as the last command");
 
             clearContext(test.ctx);
@@ -541,6 +541,29 @@ void register_ps2_runtime_io_tests()
 
             const std::filesystem::path hostPath = test.paths.mcRoot / "SAVEDATA" / "test.bin";
             t.IsTrue(std::filesystem::exists(hostPath), "sceMcOpen/sceMcWrite should create the host file under mcRoot");
+
+            // Games also create their files with the CREAT flag alone, which on a memory card implies writing.
+            const uint32_t createdAddr = GUEST_STRING_AREA_START + 0x600;
+            writeGuestString(test.rdram.data(), createdAddr, "/SAVEDATA/icon.sys");
+            for (int pass = 0; pass < 2; ++pass) // a new file, then the same one again
+            {
+                clearContext(test.ctx);
+                setRegU32(test.ctx, 6, createdAddr);
+                setRegU32(test.ctx, 7, PS2_FIO_O_CREAT);
+                ps2_stubs::sceMcOpen(test.rdram.data(), &test.ctx, nullptr);
+                const int32_t created = syncMc(test.rdram, &cmd);
+                t.Equals(created, 0, "sceMcOpen with only CREAT should open the file, on the descriptor closed before");
+                clearContext(test.ctx);
+                setRegU32(test.ctx, 4, static_cast<uint32_t>(created));
+                setRegU32(test.ctx, 5, writeBufAddr);
+                setRegU32(test.ctx, 6, static_cast<uint32_t>(payload.size()));
+                ps2_stubs::sceMcWrite(test.rdram.data(), &test.ctx, nullptr);
+                t.Equals(syncMc(test.rdram, &cmd), static_cast<int32_t>(payload.size()), "a file opened with only CREAT should be writable");
+                clearContext(test.ctx);
+                setRegU32(test.ctx, 4, static_cast<uint32_t>(created));
+                ps2_stubs::sceMcClose(test.rdram.data(), &test.ctx, nullptr);
+                syncMc(test.rdram, &cmd);
+            }
         });
 
         tc.Run("sceMcGetDir includes dot entries and file metadata", [](TestCase &t)

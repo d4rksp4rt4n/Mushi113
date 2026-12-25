@@ -83,7 +83,6 @@ namespace ps2_stubs
         };
 
         std::mutex g_mcStateMutex;
-        int32_t g_mcNextFd = 1;
         int32_t g_mcLastCmd = 0;
         bool g_mcCommandPending = false;
         int32_t g_mcLastResult = 0;
@@ -365,6 +364,9 @@ namespace ps2_stubs
             g_mcLastCmd = cmd;
             g_mcLastResult = result;
             g_mcCommandPending = true;
+            static const bool s_mcLog = std::getenv("PS2X_MC_LOG") != nullptr;
+            if (s_mcLog)
+                std::cerr << "[mc] cmd=" << cmd << " result=" << result << std::endl;
         }
 
         void closeMcFilesLocked()
@@ -410,33 +412,23 @@ namespace ps2_stubs
                 return kMcResultUpLimitHandle;
             }
 
-            for (int attempt = 0; attempt < 0x10000; ++attempt)
-            {
-                if (g_mcNextFd <= 0)
-                {
-                    g_mcNextFd = 1;
-                }
-
-                const int32_t fd = g_mcNextFd++;
-                if (g_mcFiles.find(fd) != g_mcFiles.end())
-                {
-                    continue;
-                }
-
-                g_mcFiles.emplace(fd, McOpenFile{file, port, hostPath});
-                return fd;
-            }
-
-            return kMcResultUpLimitHandle;
+            // The lowest free number starting at 0, like the memory card driver: SLPS-20488 never stores the handle it
+            // gets and always writes to handle 0.
+            int32_t fd = 0;
+            while (g_mcFiles.count(fd) != 0u)
+                ++fd;
+            g_mcFiles.emplace(fd, McOpenFile{file, port, hostPath});
+            return fd;
         }
 
         FILE *openMcHostFile(const std::filesystem::path &hostPath, uint32_t flags)
         {
             const uint32_t access = flags & PS2_FIO_O_RDWR;
             const bool read = (access == PS2_FIO_O_RDONLY) || (access == PS2_FIO_O_RDWR);
-            const bool write = (access == PS2_FIO_O_WRONLY) || (access == PS2_FIO_O_RDWR);
-            const bool append = (flags & PS2_FIO_O_APPEND) != 0u;
             const bool create = (flags & PS2_FIO_O_CREAT) != 0u;
+            // CREAT alone also opens the file for writing; SLPS-20488 creates its save files that way.
+            const bool write = (access == PS2_FIO_O_WRONLY) || (access == PS2_FIO_O_RDWR) || create;
+            const bool append = (flags & PS2_FIO_O_APPEND) != 0u;
             const bool truncate = (flags & PS2_FIO_O_TRUNC) != 0u;
 
             std::error_code ec;
@@ -482,7 +474,6 @@ namespace ps2_stubs
     {
         MemoryCardDebugSnapshot snapshot{};
         std::lock_guard<std::mutex> lock(g_mcStateMutex);
-        snapshot.nextFd = g_mcNextFd;
         snapshot.lastCmd = g_mcLastCmd;
         snapshot.lastResult = g_mcLastResult;
         snapshot.cvFileCursor = g_cvMcFileCursor;
@@ -634,7 +625,6 @@ namespace ps2_stubs
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);
             closeMcFilesLocked();
-            g_mcNextFd = 1;
             g_mcLastCmd = 0;
             g_mcLastResult = 0;
             g_mcCommandPending = false;
@@ -921,7 +911,6 @@ namespace ps2_stubs
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);
             closeMcFilesLocked();
-            g_mcNextFd = 1;
             g_mcLastCmd = 0;
             g_mcLastResult = 0;
             g_mcCommandPending = false;
