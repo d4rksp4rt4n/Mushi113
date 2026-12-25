@@ -100,6 +100,13 @@ namespace
 
     constexpr uint32_t kGsCsrRegOffset = 0x1000u;
 
+    // Reading CSR does not wait for queued VIF1 work: on hardware FINISH and SIGNAL also just appear later. Games read
+    // FIELD from it after every vblank, and a wait there would make the EE and VU1 take turns instead of overlapping.
+    inline bool isGsCsr(uint32_t gsRegister)
+    {
+        return ((gsRegister - PS2_GS_PRIV_REG_BASE) & ~0x7u) == kGsCsrRegOffset;
+    }
+
     // Atomically apply a 32-bit write to one half (off=0 low dword, off=4 high
     // dword) of the GS CSR register. Bits 0..1 of the low dword (SIGNAL/FINISH) are
     // write-one-to-clear; everything else is a plain merge. Uses compare_exchange
@@ -757,7 +764,8 @@ uint32_t PS2Memory::read32(uint32_t address)
 
     if (isGsPrivReg(address))
     {
-        syncGsStatus(address);
+        if (!isGsCsr(address))
+            syncGsStatus(address);
         uint32_t off = address & 7;
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (regOff == kGsCsrRegOffset)
@@ -806,7 +814,8 @@ uint64_t PS2Memory::read64(uint32_t address)
 
     if (isGsPrivReg(address))
     {
-        syncGsStatus(address);
+        if (!isGsCsr(address))
+            syncGsStatus(address);
         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
         if (regOff == kGsCsrRegOffset)
         {
@@ -2231,7 +2240,8 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
 
     if (isGsPrivReg(address))
     {
-        syncGsStatus(address);
+        if (!isGsCsr(address))
+            syncGsStatus(address);
         // NB: unreachable from read8/16/32/64 today, same reasoning as the write
         // path above; kept correct for direct callers.
         const uint32_t off = address & 7u;

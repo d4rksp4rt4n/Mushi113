@@ -440,12 +440,15 @@ public:
     inline PS2Memory &memory() { return m_memory; }
     // Moves VIF1, VU1 and the GIF to their own thread. Call before the guest starts.
     void startVif1Worker();
-    // The game believes a transfer is over once it is queued, so the worker may be at most a frame behind: it must
-    // finish what was queued before the previous vertical blank.
+    // The game believes a transfer is over once it is queued, so the worker may be at most a frame of the game behind:
+    // queuePresentation() waits at each flip for the frame before. (Waiting here instead held back the vertical blanks
+    // of a slow scene and then delivered several at once.) Only a game that stops flipping waits here.
     void onVBlankStart();
     // Takes the picture on screen, in order with the queued transfers: after those that draw it and before any that
     // reuse its buffer. Happens when the game has flipped and starts to draw again, and otherwise once per frame.
     void queuePresentation();
+    // Runs GS work of the EE in order with the queued transfers, without making the EE wait for them.
+    void queueGsWork(std::function<void()> work);
     [[nodiscard]] const GS &unsyncedGs() const { return m_gs; }
     inline const PS2Memory &memory() const { return m_memory; }
 
@@ -519,6 +522,8 @@ private:
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
     uint64_t m_vif1JobsAtLastVBlank = 0; // see onVBlankStart
+    uint64_t m_vif1JobsAtLastFlip = 0;
+    uint32_t m_vblanksSinceFlip = 0;
     GSPresentationRequest m_presentedDisplay{};
     bool m_presentedSinceVBlank = false;
     std::unique_ptr<Vif1Worker> m_vif1Worker; // after everything its jobs use

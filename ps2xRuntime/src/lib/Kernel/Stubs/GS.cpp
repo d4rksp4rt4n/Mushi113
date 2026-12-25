@@ -1189,28 +1189,19 @@ namespace ps2_stubs
             });
             ++s_swapDbuffLogCount;
         }
-        if (which == 0u)
+        // Every frame starts with this, so it must not wait for the previous frame's queued VU1 work.
+        runtime->queueGsWork([runtime, db, which]()
         {
-            applyGsRegPairs(runtime, reinterpret_cast<const GsRegPairMem *>(&db.draw01), 8u);
-            applyGsRegPairs(runtime, reinterpret_cast<const GsRegPairMem *>(&db.draw02), 8u);
-            if (hasSeededGsClearPacket(db.clear0))
-            {
-                const uint32_t clearContext = static_cast<uint32_t>((db.clear0.prim.value >> 9) & 0x1u);
-                runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear0.rgbaq.value));
-            }
-            applyGsClearPacket(runtime, db.clear0);
-        }
-        else
-        {
-            applyGsRegPairs(runtime, reinterpret_cast<const GsRegPairMem *>(&db.draw11), 8u);
-            applyGsRegPairs(runtime, reinterpret_cast<const GsRegPairMem *>(&db.draw12), 8u);
-            if (hasSeededGsClearPacket(db.clear1))
-            {
-                const uint32_t clearContext = static_cast<uint32_t>((db.clear1.prim.value >> 9) & 0x1u);
-                runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear1.rgbaq.value));
-            }
-            applyGsClearPacket(runtime, db.clear1);
-        }
+            const auto &draw1 = which == 0u ? db.draw01 : db.draw11;
+            const auto &draw2 = which == 0u ? db.draw02 : db.draw12;
+            const GsClearMem &clear = which == 0u ? db.clear0 : db.clear1;
+            applyGsRegPairs(runtime, reinterpret_cast<const GsRegPairMem *>(&draw1), 8u);
+            applyGsRegPairs(runtime, reinterpret_cast<const GsRegPairMem *>(&draw2), 8u);
+            if (hasSeededGsClearPacket(clear))
+                runtime->gs().clearFramebufferContext(static_cast<uint32_t>((clear.prim.value >> 9) & 0x1u),
+                                                      static_cast<uint32_t>(clear.rgbaq.value));
+            applyGsClearPacket(runtime, clear);
+        });
 
         setReturnS32(ctx, static_cast<int32_t>(which ^ 1u));
     }

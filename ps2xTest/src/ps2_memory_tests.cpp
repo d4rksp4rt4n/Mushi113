@@ -888,7 +888,12 @@ void register_ps2_memory_tests()
             mem.write32(0x12001000u, 2u);
             t.Equals(mem.read32(0x12001000u) & 2u, 0u, "FINISH can be cleared");
             kick(4u);
-            t.Equals(mem.read32(0x12001000u) & 2u, 2u, "reading CSR waits for FINISH");
+            // Games read FIELD from CSR right after every vblank, which must not cost them the overlap with VU1.
+            t.Equals(mem.read32(0x12001000u) & 2u, 0u, "reading CSR (32 bits) does not wait for FINISH");
+            t.Equals(static_cast<uint32_t>(mem.read64(0x12001000u)) & 2u, 0u, "reading CSR (64 bits) does not wait for FINISH");
+            t.Equals(mem.readIORegister(0x12001000u) & 2u, 0u, "reading CSR (I/O path) does not wait for FINISH");
+            worker.sync();
+            t.Equals(mem.read32(0x12001000u) & 2u, 2u, "FINISH shows once the transfer has run");
 
             canDefer = false;
             kick(5u);

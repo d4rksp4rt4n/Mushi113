@@ -16,6 +16,7 @@
 #include "Stubs/Helpers/Support.h"
 #include "Stubs/GS.h"
 
+#include <future>
 #include <random>
 #include <algorithm>
 #include <atomic>
@@ -669,6 +670,23 @@ void register_ps2_gs_tests()
             std::memcpy(&clearedMidPixel, runtime.memory().getGSVRAM() + kBuffer1Offset + kMidOffset, sizeof(clearedMidPixel));
             t.Equals(clearedMidPixel, kClearColor,
                      "sceGsSwapDBuffDc should clear the interior of the active draw buffer, not just the first pixel");
+
+            // With the VIF1 worker the swap is queued behind the work before it, and the caller does not wait.
+            runtime.startVif1Worker();
+            constexpr uint32_t kOtherColor = 0x80112233u;
+            rgbaq = kOtherColor;
+            std::memcpy(rdram.data() + kEnvAddr + kRgbaqOffset, &rgbaq, sizeof(rgbaq));
+            std::promise<void> release;
+            runtime.queueGsWork([gate = release.get_future().share()]() { gate.wait(); });
+            setRegU32(ctx, 4, kEnvAddr);
+            setRegU32(ctx, 5, 0u);
+            ps2_stubs::sceGsSwapDBuffDc(rdram.data(), &ctx, &runtime); // would hang here if it waited
+            std::memcpy(&clearedPixel, runtime.memory().getGSVRAM() + kBuffer1Offset, sizeof(clearedPixel));
+            t.Equals(clearedPixel, kClearColor, "a queued swap does not clear before the work queued ahead of it");
+            release.set_value();
+            runtime.memory().syncVif1();
+            std::memcpy(&clearedPixel, runtime.memory().getGSVRAM() + kBuffer1Offset, sizeof(clearedPixel));
+            t.Equals(clearedPixel, kOtherColor, "a queued swap clears once its turn comes");
         });
 
         tc.Run("sceGsSetDefDBuffDc accepts trailing args from the recompiler register ABI", [](TestCase &t)

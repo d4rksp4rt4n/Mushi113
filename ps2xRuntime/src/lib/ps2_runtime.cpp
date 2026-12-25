@@ -722,14 +722,29 @@ void PS2Runtime::queuePresentation()
     const GSPresentationRequest shown = m_presentedDisplay;
     m_presentedDisplay = m_gs.readDisplayRegisters();
     m_presentedSinceVBlank = true;
-    if (shown.dispfb1 != m_presentedDisplay.dispfb1 || shown.dispfb2 != m_presentedDisplay.dispfb2)
+    const bool flipped = shown.dispfb1 != m_presentedDisplay.dispfb1 || shown.dispfb2 != m_presentedDisplay.dispfb2;
+    if (flipped)
         s_flipCount.fetch_add(1u, std::memory_order_relaxed);
     const auto present = [this, display = m_presentedDisplay]()
     { m_gs.queueHostPresentationFrame(display); };
+    if (!m_vif1Worker)
+        return present();
+    if (flipped)
+        m_vif1Worker->waitFor(m_vif1JobsAtLastFlip);
+    m_vif1Worker->push(present);
+    if (flipped)
+    {
+        m_vif1JobsAtLastFlip = m_vif1Worker->pushed();
+        m_vblanksSinceFlip = 0u;
+    }
+}
+
+void PS2Runtime::queueGsWork(std::function<void()> work)
+{
     if (m_vif1Worker)
-        m_vif1Worker->push(present);
+        m_vif1Worker->push(std::move(work));
     else
-        present();
+        work();
 }
 
 void PS2Runtime::onVBlankStart()
@@ -739,7 +754,8 @@ void PS2Runtime::onVBlankStart()
     m_presentedSinceVBlank = false;
     if (!m_vif1Worker)
         return;
-    m_vif1Worker->waitFor(m_vif1JobsAtLastVBlank);
+    if (++m_vblanksSinceFlip > 4u)
+        m_vif1Worker->waitFor(m_vif1JobsAtLastVBlank);
     m_vif1JobsAtLastVBlank = m_vif1Worker->pushed();
 }
 
