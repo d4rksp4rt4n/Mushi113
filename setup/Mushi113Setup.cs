@@ -356,6 +356,7 @@ class Setup
         Step(3);
         Progress(0.50, "Building the game (first time, 5 to 30 minutes)");
         Log("Building the game...");
+        Directory.CreateDirectory(Path.GetDirectoryName(Marker));
         File.Delete(Marker);
         if (RunScript(Path.Combine(Repo, @"setup\build.ps1"), "-Language " + Language + " -Root \"" + Root + "\"") != 0 || !File.Exists(GameExe)) return false;
         File.WriteAllText(Marker, LocalHead() ?? Version);
