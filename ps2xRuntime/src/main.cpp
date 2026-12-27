@@ -199,6 +199,8 @@ int main(int argc, char *argv[])
         {
             windowTitle += elfName;
         }
+        if (const char *title = std::getenv("PS2X_WINDOW_TITLE"))
+            windowTitle = title;
 
         PS2Runtime runtime;
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)

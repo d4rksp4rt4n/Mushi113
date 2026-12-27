@@ -846,6 +846,12 @@ bool PS2Runtime::initialize(const char *title)
 #else
         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+        // F11 switches at any time (see run()).
+        if (const char *fullscreen = std::getenv("PS2X_FULLSCREEN"); fullscreen && std::strcmp(fullscreen, "1") == 0)
+        {
+            ToggleBorderlessWindowed();
+            HideCursor();
+        }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
@@ -2639,6 +2645,14 @@ void PS2Runtime::run()
             srcRect = {hires.x, hires.y, hires.width, hires.height};
             dumpHiresFrame(picture, srcRect);
         }
+
+#if !defined(PLATFORM_VITA)
+        if (IsKeyPressed(KEY_F11))
+        {
+            ToggleBorderlessWindowed();
+            IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? HideCursor() : ShowCursor();
+        }
+#endif
 
         BeginDrawing();
         ClearBackground(BLACK);
