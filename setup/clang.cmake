@@ -1,0 +1,15 @@
+# CMake toolchain file for the tools of get-toolchain.ps1. build.ps1 sets PATH, INCLUDE and LIB.
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR AMD64)
+set(CMAKE_C_COMPILER clang-cl)
+set(CMAKE_CXX_COMPILER clang-cl)
+set(CMAKE_LINKER lld-link)
+set(CMAKE_AR llvm-lib)
+set(CMAKE_RC_COMPILER llvm-rc)
+set(CMAKE_MT llvm-mt)
+set(CMAKE_C_FLAGS_INIT "-w")
+set(CMAKE_CXX_FLAGS_INIT "/EHsc -msse4.1 -w")
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "")
+# The toolchain has no debug libraries.
+set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+set(CMAKE_CONFIGURATION_TYPES Release CACHE STRING "")

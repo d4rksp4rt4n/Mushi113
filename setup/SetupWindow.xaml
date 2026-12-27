@@ -1,0 +1,325 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Mushi113 setup" Width="1000" Height="640" WindowStyle="None" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="#120D0D" Foreground="#EAE4EE" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Card" Color="#1F1716"/>
+    <SolidColorBrush x:Key="Raised" Color="#30221F"/>
+    <SolidColorBrush x:Key="Line" Color="#43302B"/>
+    <SolidColorBrush x:Key="Fg" Color="#EAE4EE"/>
+    <SolidColorBrush x:Key="Dim" Color="#968E9E"/>
+    <SolidColorBrush x:Key="Accent" Color="#C41E2E"/>
+    <SolidColorBrush x:Key="Good" Color="#6EC878"/>
+
+    <Style x:Key="Focus">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate><Rectangle Margin="-3" Stroke="#FF8A94" StrokeThickness="1.5" RadiusX="7" RadiusY="7"/></ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Muted" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Dim}"/></Style>
+    <Style x:Key="Head" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="24"/><Setter Property="FontFamily" Value="Segoe UI Semibold"/>
+    </Style>
+    <Style x:Key="Section" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Foreground" Value="#FF5767"/><Setter Property="Margin" Value="0,0,0,10"/>
+    </Style>
+
+    <!-- buttons -->
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/><Setter Property="Background" Value="{StaticResource Card}"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="16,7"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border Background="{TemplateBinding Background}" CornerRadius="6"/>
+              <Border x:Name="shine" Background="#FFFFFF" Opacity="0" CornerRadius="6"/>
+              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="shine" Storyboard.TargetProperty="Opacity" To="0.10" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+                <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="shine" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.85"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background">
+        <Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#E0303F" Offset="0"/><GradientStop Color="#A3121F" Offset="1"/></LinearGradientBrush></Setter.Value>
+      </Setter>
+      <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+    <Style x:Key="Link" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <TextBlock x:Name="t" Text="{TemplateBinding Content}" Background="Transparent" TextDecorations="Underline"/>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="Foreground" Value="#FF5767"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Caption" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/><Setter Property="Width" Value="46"/><Setter Property="Height" Value="34"/>
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="10"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#55FFFFFF"/></Trigger>
+              <Trigger Property="Tag" Value="close"><Setter Property="Margin" Value="0"/></Trigger>
+              <MultiTrigger>
+                <MultiTrigger.Conditions><Condition Property="IsMouseOver" Value="True"/><Condition Property="Tag" Value="close"/></MultiTrigger.Conditions>
+                <Setter TargetName="b" Property="Background" Value="#C42B1C"/>
+              </MultiTrigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- tabs on the banner -->
+    <Style x:Key="Tab" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="White"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold"/><Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Grid Background="Transparent">
+              <ContentPresenter x:Name="c" Margin="12,8" Opacity="0.75"/>
+              <Border x:Name="u" Height="3" CornerRadius="2" Margin="12,0" VerticalAlignment="Bottom" Background="#E0303F" Opacity="0"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="c" Property="Opacity" Value="1"/><Setter TargetName="u" Property="Opacity" Value="1"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- segmented choice -->
+    <Style x:Key="Seg" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" CornerRadius="4" Background="Transparent" Padding="4,5">
+              <ContentPresenter HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Raised}"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- switch: label left, switch right -->
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Height" Value="30"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <DockPanel Background="Transparent">
+              <Grid DockPanel.Dock="Right" Width="36" Height="20" VerticalAlignment="Center">
+                <Border x:Name="track" CornerRadius="10" Background="#58525E"/>
+                <Ellipse x:Name="knob" Width="12" Height="12" Fill="{StaticResource Fg}" HorizontalAlignment="Left" Margin="4,0">
+                  <Ellipse.RenderTransform><TranslateTransform x:Name="move"/></Ellipse.RenderTransform>
+                </Ellipse>
+              </Grid>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </DockPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="track" Property="Background" Value="{StaticResource Accent}"/>
+                <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="move" Storyboard.TargetProperty="X" To="16" Duration="0:0:0.14"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+                <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="move" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.14"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="TextBox">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/><Setter Property="Background" Value="{StaticResource Card}"/>
+      <Setter Property="CaretBrush" Value="{StaticResource Fg}"/><Setter Property="Padding" Value="6,0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6">
+              <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+            <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#FF8A94"/></Trigger></ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="4" Background="#58525E"/></ControlTemplate></Thumb.Template></Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border BorderBrush="#5A2A26" BorderThickness="1">
+  <DockPanel x:Name="Root">
+
+    <!-- banner, tabs, window buttons -->
+    <Grid x:Name="Hero" DockPanel.Dock="Top" Height="300" ClipToBounds="True" Background="#120D0D">
+      <Rectangle x:Name="Art"/>
+      <Rectangle Height="90" VerticalAlignment="Top">
+        <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#D0000000" Offset="0"/><GradientStop Color="#00000000" Offset="1"/></LinearGradientBrush></Rectangle.Fill>
+      </Rectangle>
+      <Rectangle x:Name="Fade" Height="96" VerticalAlignment="Bottom" Margin="0,0,0,-1">
+        <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#00120D0D" Offset="0"/><GradientStop Color="#FF120D0D" Offset="1"/></LinearGradientBrush></Rectangle.Fill>
+      </Rectangle>
+      <Image x:Name="Logo" Width="480" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,44,96,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="16,8,0,0">
+        <RadioButton x:Name="TabHome" Style="{StaticResource Tab}" GroupName="tabs" Content="Home"/>
+        <RadioButton x:Name="TabSettings" Style="{StaticResource Tab}" GroupName="tabs" Content="Settings"/>
+        <RadioButton x:Name="TabLog" Style="{StaticResource Tab}" GroupName="tabs" Content="Log"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Right">
+        <Button x:Name="Min" Style="{StaticResource Caption}" Content="&#xE921;" ToolTip="Minimize"/>
+        <Button x:Name="Close" Style="{StaticResource Caption}" Content="&#xE8BB;" Tag="close" ToolTip="Close"/>
+      </StackPanel>
+    </Grid>
+
+    <!-- bottom bar -->
+    <Grid DockPanel.Dock="Bottom" Height="84" Margin="32,0">
+      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+      <DockPanel VerticalAlignment="Center">
+        <Button x:Name="Main" DockPanel.Dock="Right" Style="{StaticResource Primary}" Width="232" Height="52"/>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+          <TextBlock x:Name="Status" TextTrimming="CharacterEllipsis"/>
+          <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+            <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" FontSize="11"/>
+            <Button x:Name="Update" Style="{StaticResource Link}" FontSize="11" Foreground="#FF5767" Margin="14,0,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+        </StackPanel>
+      </DockPanel>
+    </Grid>
+
+    <Grid x:Name="Pages" Margin="32,4,32,0">
+      <!-- Home -->
+      <Grid x:Name="Home">
+        <StackPanel x:Name="HomeNew">
+          <TextBlock Style="{StaticResource Head}" Text="Set up The Tairyou Jigoku"/>
+          <TextBlock x:Name="NewNote" Style="{StaticResource Muted}" Margin="0,4,0,12" Text="The port is built on your PC from your own disc. The first time downloads about 2 GB and needs 8 GB of space."/>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/><ColumnDefinition Width="104"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="38"/><RowDefinition Height="38"/></Grid.RowDefinitions>
+            <TextBlock VerticalAlignment="Center" Text="Your disc"/>
+            <TextBox x:Name="Disc" Grid.Column="1" Height="31"/>
+            <Button x:Name="BrowseDisc" Grid.Column="2" Content="Browse&#x2026;" Margin="8,0,0,0" Height="31" Padding="0"/>
+            <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="Install folder"/>
+            <TextBox x:Name="Folder" Grid.Row="1" Grid.Column="1" Height="31"/>
+            <Button x:Name="BrowseFolder" Grid.Row="1" Grid.Column="2" Content="Browse&#x2026;" Margin="8,0,0,0" Height="31" Padding="0"/>
+            <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="Language"/>
+            <Border Grid.Row="2" Grid.Column="1" Background="{StaticResource Raised}" CornerRadius="5" Padding="2" Width="260" Height="31" HorizontalAlignment="Left">
+              <UniformGrid Rows="1">
+                <RadioButton x:Name="NewEn" Style="{StaticResource Seg}" GroupName="newlang" Content="English"/>
+                <RadioButton x:Name="NewJp" Style="{StaticResource Seg}" GroupName="newlang" Content="Japanese"/>
+              </UniformGrid>
+            </Border>
+          </Grid>
+          <TextBlock x:Name="DiscNote" Style="{StaticResource Muted}" Margin="110,6,0,0" FontSize="12" TextWrapping="Wrap"/>
+        </StackPanel>
+
+        <StackPanel x:Name="HomeBuild" Visibility="Collapsed">
+          <DockPanel>
+            <TextBlock x:Name="Elapsed" DockPanel.Dock="Right" Style="{StaticResource Muted}" VerticalAlignment="Bottom"/>
+            <TextBlock x:Name="BuildHead" Style="{StaticResource Head}"/>
+          </DockPanel>
+          <UniformGrid x:Name="Steps" Rows="1" Margin="0,18,-10,18"/>
+          <ProgressBar x:Name="Bar" Height="4" IsIndeterminate="True" Background="{StaticResource Line}" Foreground="#E0303F" BorderThickness="0"/>
+          <DockPanel Margin="0,12,0,0">
+            <Button x:Name="ShowLog" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Show log"/>
+            <Button x:Name="Retry" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Change disc or folder" Margin="0,0,18,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="Activity" Style="{StaticResource Muted}" FontFamily="Consolas" TextTrimming="CharacterEllipsis" Margin="0,0,16,0"/>
+          </DockPanel>
+        </StackPanel>
+
+        <StackPanel x:Name="HomeReady" Visibility="Collapsed">
+          <TextBlock Style="{StaticResource Head}" Text="Ready to play"/>
+          <TextBlock x:Name="ReadyNote" Style="{StaticResource Muted}" Margin="0,4,0,18"/>
+          <WrapPanel>
+            <Button x:Name="Shortcut" Content="Desktop shortcut" Margin="0,0,10,10"/>
+            <Button x:Name="Saves" Content="Open saves" Margin="0,0,10,10"/>
+            <Button x:Name="Rebuild" Content="Update and build again" Margin="0,0,10,10"/>
+            <Button x:Name="Change" Content="Disc, folder and language" Margin="0,0,10,10"/>
+          </WrapPanel>
+        </StackPanel>
+      </Grid>
+
+      <!-- Settings -->
+      <Grid x:Name="Settings" Visibility="Collapsed">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Background="{StaticResource Card}" CornerRadius="8" Padding="20,16" VerticalAlignment="Top">
+          <StackPanel>
+            <TextBlock Style="{StaticResource Section}" Text="PICTURE"/>
+            <TextBlock Text="Resolution" Margin="0,0,0,6"/>
+            <Border Background="{StaticResource Raised}" CornerRadius="5" Padding="2">
+              <UniformGrid Rows="1">
+                <RadioButton x:Name="Scale0" Style="{StaticResource Seg}" GroupName="scale" Content="PS2"/>
+                <RadioButton x:Name="Scale2" Style="{StaticResource Seg}" GroupName="scale" Content="2x"/>
+                <RadioButton x:Name="Scale3" Style="{StaticResource Seg}" GroupName="scale" Content="3x"/>
+                <RadioButton x:Name="Scale4" Style="{StaticResource Seg}" GroupName="scale" Content="4x"/>
+                <RadioButton x:Name="Scale6" Style="{StaticResource Seg}" GroupName="scale" Content="6x"/>
+              </UniformGrid>
+            </Border>
+            <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,8,0,12" TextWrapping="Wrap" Text="How finely the graphics card draws the 3D scenes. 3x suits a 1080p screen, 6x a 4K one."/>
+            <CheckBox x:Name="Fullscreen" Content="Full screen (F11 switches while playing)"/>
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="2" Background="{StaticResource Card}" CornerRadius="8" Padding="20,16" VerticalAlignment="Top">
+          <StackPanel>
+            <TextBlock Style="{StaticResource Section}" Text="CONTROLS"/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock LineHeight="21" Margin="0,0,24,0" Text="Move&#10;Circle (confirm)&#10;Cross (back)&#10;Square&#10;Triangle&#10;L1 / R1&#10;L2 / R2&#10;Start / Select&#10;Quit"/>
+              <TextBlock Grid.Column="1" Style="{StaticResource Muted}" LineHeight="21" Text="W A S D or arrow keys&#10;C&#10;X or Space&#10;Z&#10;V&#10;Q / E&#10;Left Shift / Right Shift&#10;Enter / Tab&#10;Esc"/>
+            </Grid>
+            <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,10,0,0" TextWrapping="Wrap" Text="A gamepad works too, with the buttons in the PlayStation's places."/>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Log -->
+      <TextBox x:Name="LogBox" Visibility="Collapsed" Margin="0,0,0,12" IsReadOnly="True" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" TextWrapping="NoWrap"/>
+    </Grid>
+  </DockPanel>
+  </Border>
+</Window>
