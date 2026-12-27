@@ -44,6 +44,7 @@ class Setup
     // The translation by Mugi, NCDyson and Bunkai, from their own repository, at the version this was tested with.
     const string TranslationUrl = "https://raw.githubusercontent.com/tehmugi/patches_release/801a3952ff48a1ddb5e8b7c183103eaabcaf44f2/Tairyou%20Jigoku/jigoku.eng.v1.00.rar";
     const string TranslationSha256 = "0949BD26CC343B23B2B29C2B4F675B69A1EC8E07F1C64553E7ABF1B2F270A904";
+    const string TranslationPatch = "tairyou.jigoku.eng.v1.00.xdelta";
     // CRC-32 of the disc image (redump.info/disc/91141), of the translated one, and of both as 2048-byte sectors.
     const uint JapaneseBin = 0x62F40224, EnglishBin = 0x37A00CAE, JapaneseIso = 0x454217DD, EnglishIso = 0x0E9E2181;
     const long BinSize = 279859776, IsoSize = 243687424;
@@ -449,9 +450,14 @@ class Setup
             if (BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "") != TranslationSha256) { Log("The translation's file isn't the expected one."); return null; }
         const string OneInstead = " Patch the image yourself with the translation from " + TranslationPage + " and choose the patched .bin here.";
         // Windows' own tar unpacks .rar too.
-        if (Run(Path.Combine(Environment.SystemDirectory, "tar.exe"), "-xf translation.rar", work) != 0) { Log("Windows couldn't unpack the translation." + OneInstead); return null; }
+        if (Run(Path.Combine(Environment.SystemDirectory, "tar.exe"), "-xf translation.rar " + TranslationPatch, work) != 0) { Log("Windows couldn't unpack the translation." + OneInstead); return null; }
         Log("Translating the disc...");
-        if (Run(Path.Combine(work, "xdelta.exe"), "-d -f -s \"" + Path.GetFullPath(disc) + "\" tairyou.jigoku.eng.v1.00.xdelta english.bin", work) != 0) { Log("The translation didn't apply." + OneInstead); return null; }
+        try
+        {
+            using (var from = File.OpenRead(disc)) using (var to = File.Create(result))
+                Vcdiff.Apply(from, File.ReadAllBytes(Path.Combine(work, TranslationPatch)), to);
+        }
+        catch (Exception e) { Log("The translation didn't apply (" + e.Message + ")." + OneInstead); return null; }
         using (var f = File.OpenRead(result))
             if (Crc.Copy(f, null, 1, 0, 1) != EnglishBin) { Log("The translated disc came out wrong." + OneInstead); return null; }
         return result;
@@ -556,6 +562,84 @@ static class Crc
                 for (int i = s + skip; i < s + skip + take; i++) c = table[(c ^ b[i]) & 0xFF] ^ (c >> 8);
                 if (to != null) to.Write(b, s + skip, take);
             }
+        }
+    }
+}
+
+// Applies an xdelta3 patch: VCDIFF, RFC 3284, with its standard code table. The setup has no other program to run for it.
+// Limitation: no secondary compression, which the translation's patch doesn't use.
+static class Vcdiff
+{
+    // Each code is up to two instructions: kind (0 none, 1 add, 2 run, 3 + address mode copy) and size (0: it follows).
+    static readonly int[][] codes = Codes().ToArray();
+    static IEnumerable<int[]> Codes()
+    {
+        yield return new[] { 2, 0, 0, 0 };
+        for (int size = 0; size <= 17; size++) yield return new[] { 1, size, 0, 0 };
+        for (int mode = 0; mode < 9; mode++)
+            for (int size = 3; size <= 18; size++) yield return new[] { 3 + mode, size == 3 ? 0 : size, 0, 0 };
+        for (int mode = 0; mode < 9; mode++)
+            for (int add = 1; add <= 4; add++)
+                for (int size = 4; size <= (mode < 6 ? 6 : 4); size++) yield return new[] { 1, add, 3 + mode, size };
+        for (int mode = 0; mode < 9; mode++) yield return new[] { 3 + mode, 4, 1, 1 };
+    }
+
+    static int Number(byte[] b, ref int at)
+    {
+        int n = 0;
+        for (;;)
+        {
+            int c = b[at++];
+            n = checked(n * 128 + (c & 127));
+            if (c < 128) return n;
+        }
+    }
+
+    public static void Apply(Stream source, byte[] patch, Stream target)
+    {
+        int at = 5;
+        if (patch.Length < at || patch[0] != 0xD6 || patch[1] != 0xC3 || patch[2] != 0xC4 || (patch[4] & 3) != 0) throw new InvalidDataException("not a supported patch");
+        if ((patch[4] & 4) != 0) { int skip = Number(patch, ref at); at += skip; }
+        while (at < patch.Length)
+        {
+            int kind = patch[at++], from = 0;
+            if ((kind & 2) != 0) throw new InvalidDataException("not a supported patch");
+            if ((kind & 1) != 0) { from = Number(patch, ref at); source.Position = Number(patch, ref at); }
+            Number(patch, ref at);  // the length of the rest
+            int size = Number(patch, ref at);
+            if (patch[at++] != 0) throw new InvalidDataException("not a supported patch");
+            int dataSize = Number(patch, ref at), codeSize = Number(patch, ref at), addressSize = Number(patch, ref at);
+            if ((kind & 4) != 0) at += 4;  // a checksum: the whole image's is checked afterwards
+            int data = at, code = data + dataSize, codeEnd = code + codeSize, address = codeEnd;
+            at = address + addressSize;
+
+            // The part of the source this window copies from, then the window itself.
+            var all = new byte[checked(from + size)];
+            for (int got = 0, n; got < from; got += n) if ((n = source.Read(all, got, from - got)) == 0) throw new EndOfStreamException();
+            int to = from, next = 0;
+            var near = new int[4];
+            var same = new int[768];
+            while (code < codeEnd)
+            {
+                int[] c = codes[patch[code++]];
+                for (int k = 0; k < 4 && c[k] != 0; k += 2)
+                {
+                    int count = c[k + 1] != 0 ? c[k + 1] : Number(patch, ref code), mode = c[k] - 3;
+                    if (mode == -2) { Array.Copy(patch, data, all, to, count); data += count; to += count; }
+                    else if (mode == -1) { for (byte b = patch[data++]; count > 0; count--) all[to++] = b; }
+                    else
+                    {
+                        int a = mode >= 6 ? same[(mode - 6) * 256 + patch[address++]] : Number(patch, ref address);
+                        if (mode == 1) a = to - a;
+                        else if (mode >= 2 && mode < 6) a += near[mode - 2];
+                        near[next] = a; next = (next + 1) % 4;
+                        same[a % 768] = a;
+                        for (; count > 0; count--) all[to++] = all[a++];  // may overlap what it writes
+                    }
+                }
+            }
+            if (to != all.Length) throw new InvalidDataException("damaged patch");
+            target.Write(all, from, size);
         }
     }
 }
