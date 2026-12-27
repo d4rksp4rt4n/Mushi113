@@ -433,6 +433,7 @@ class Setup
         }
         finally { try { Directory.Delete(work, true); } catch { } }
         Options.Disc = Path.GetFullPath(cue);
+        SaveOptions();
         Log("Game files are in " + GameFolder + ".");
         return true;
     }
