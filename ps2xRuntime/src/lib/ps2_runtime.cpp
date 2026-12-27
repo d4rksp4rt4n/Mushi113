@@ -846,12 +846,6 @@ bool PS2Runtime::initialize(const char *title)
 #else
         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
-        // F11 switches at any time (see run()).
-        if (const char *fullscreen = std::getenv("PS2X_FULLSCREEN"); fullscreen && std::strcmp(fullscreen, "1") == 0)
-        {
-            ToggleBorderlessWindowed();
-            HideCursor();
-        }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
@@ -2647,7 +2641,13 @@ void PS2Runtime::run()
         }
 
 #if !defined(PLATFORM_VITA)
-        if (IsKeyPressed(KEY_F11))
+        // Not when the window opens: before the first frame, the full screen window stays black.
+        static bool startFullscreen = []
+        {
+            const char *value = std::getenv("PS2X_FULLSCREEN");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        if (IsKeyPressed(KEY_F11) || std::exchange(startFullscreen, false))
         {
             ToggleBorderlessWindowed();
             IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? HideCursor() : ShowCursor();
