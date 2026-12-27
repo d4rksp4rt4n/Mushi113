@@ -2641,7 +2641,6 @@ void PS2Runtime::run()
         }
 
 #if !defined(PLATFORM_VITA)
-        // Not when the window opens: before the first frame, the full screen window stays black.
         static bool startFullscreen = []
         {
             const char *value = std::getenv("PS2X_FULLSCREEN");
@@ -2650,7 +2649,18 @@ void PS2Runtime::run()
         if (IsKeyPressed(KEY_F11) || std::exchange(startFullscreen, false))
         {
             ToggleBorderlessWindowed();
-            IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? HideCursor() : ShowCursor();
+            if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
+            {
+                // One line more than the screen: graphics drivers take over an OpenGL window of exactly its
+                // size, and its picture can stay black or stop.
+                SetWindowSize(GetMonitorWidth(GetCurrentMonitor()), GetMonitorHeight(GetCurrentMonitor()) + 1);
+                ClearWindowState(FLAG_WINDOW_TOPMOST); // for Alt+Tab
+                HideCursor();
+            }
+            else
+            {
+                ShowCursor();
+            }
         }
 #endif
 
