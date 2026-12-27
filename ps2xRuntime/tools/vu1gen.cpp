@@ -1,4 +1,5 @@
-// vu1gen <micro memory dump, 16 KB> <out.cpp> <entry pc, hex>...
+// vu1gen <program or 16 KB micro memory dump> <out.cpp> <entry pc, hex>...
+// Takes the microprograms from the VIF packets in the game's program (ELF), or from a dump of VU1 micro memory.
 // Translates VU1 microprograms to C++. All timing apart from XGKICK stalls depends only on the path taken, so
 // every block is generated once per set of latencies still running when it is entered, and the interlocks are
 // resolved here. Whatever this does not handle leaves to the interpreter with the scoreboard filled in.
@@ -414,14 +415,45 @@ struct VU1CompiledPrograms
                    body + "    }\n\n";
         }
     };
+    // The longest run of VIF MPG packets that fills micro memory from address 0 without a gap, padded with zeros.
+    static std::vector<uint8_t> findImage(const std::vector<uint8_t> &elf)
+    {
+        const auto word = [&](size_t at) { uint32_t w = 0u; if (at + 4u <= elf.size()) std::memcpy(&w, elf.data() + at, 4u); return w; };
+        std::vector<uint8_t> best;
+        for (size_t start = 0; start + 4u <= elf.size(); start += 4u)
+        {
+            std::vector<uint8_t> image;
+            for (size_t at = start; at + 4u <= elf.size();)
+            {
+                const uint32_t code = word(at);
+                if (code == 0u && !image.empty() && at < start + image.size() + 256u) // VIF NOP between packets
+                {
+                    at += 4u;
+                    continue;
+                }
+                const size_t bytes = ((code >> 16u) & 0xFFu ? (code >> 16u) & 0xFFu : 256u) * 8u;
+                if ((code >> 24u) != 0x4Au || (code & 0xFFFFu) * 8u != image.size() || image.size() + bytes > kCodeSize || at + 4u + bytes > elf.size())
+                    break;
+                image.insert(image.end(), elf.begin() + at + 4u, elf.begin() + at + 4u + bytes);
+                at += 4u + bytes;
+            }
+            if (image.size() > best.size())
+                best = std::move(image);
+        }
+        best.resize(best.empty() ? 0u : kCodeSize);
+        return best;
+    }
+
     static int run(int argc, char **argv)
     {
         if (argc < 4)
-            return std::fprintf(stderr, "vu1gen <micro memory dump> <out.cpp> <entry pc, hex>...\n"), 2;
+            return std::fprintf(stderr, "vu1gen <program or micro memory dump> <out.cpp> <entry pc, hex>...\n"), 2;
         std::ifstream in(argv[1], std::ios::binary);
         g_code.assign(std::istreambuf_iterator<char>(in), {});
         if (g_code.size() != kCodeSize)
-            return std::fprintf(stderr, "the dump has to be 16 KB\n"), 2;
+            g_code = findImage(g_code);
+        if (g_code.empty())
+            return std::fprintf(stderr, "no VU1 microprograms in %s\n", argv[1]), 2;
         const VU1Interpreter vu;
         for (uint32_t pc = 0; pc < kCodeSize; pc += 8u)
             g_pairs.push_back(vu.decodeInstructionPair(g_code.data(), pc));

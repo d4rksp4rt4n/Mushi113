@@ -440,8 +440,17 @@ target_sources(ps2_runtime PRIVATE
     ${KERNEL_SRC_FILES}
 )
 
+# Where the recompiler's output is: by default sources in src/runner and headers in include, or all in one folder.
+set(PS2X_GENERATED_DIR "" CACHE PATH "Folder with the recompiler's output, when it is not in src/runner and include")
+set(PS2X_GENERATED_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/runner")
+set(PS2X_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(PS2X_GENERATED_DIR)
+    set(PS2X_GENERATED_SRC_DIR "${PS2X_GENERATED_DIR}")
+    set(PS2X_GENERATED_INCLUDE_DIR "${PS2X_GENERATED_DIR}")
+endif()
+
 file(GLOB RUNNER_SRC_FILES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/*.cpp"
+    "${PS2X_GENERATED_SRC_DIR}/*.cpp"
 )
 
 set(RUNNER_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/main.cpp")
@@ -465,13 +474,18 @@ else()
     )
 endif()
 
+if(PS2X_GENERATED_DIR)
+    # src/runner: vu1_compiled.cpp includes the VU headers relative to it.
+    target_include_directories(ps2EntryRunner PRIVATE "${PS2X_GENERATED_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src/runner")
+endif()
+
 if(PS2X_ENABLE_RUNNER_UNITY_BUILD)
     set_target_properties(ps2EntryRunner PROPERTIES
         UNITY_BUILD ON
         UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
     )
     # Output of tools/vu1gen.cpp: optional, and its VU field helpers would clash with the recompiled code.
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/runner/vu1_compiled.cpp" PROPERTIES
+    set_source_files_properties("${PS2X_GENERATED_SRC_DIR}/vu1_compiled.cpp" PROPERTIES
         SKIP_UNITY_BUILD_INCLUSION ON
         SKIP_PRECOMPILE_HEADERS ON
     )
@@ -484,8 +498,8 @@ if(PS2X_ENABLE_RUNNER_PCH)
     )
 
     foreach(PS2X_RUNNER_GENERATED_HEADER IN ITEMS
-        "${CMAKE_CURRENT_SOURCE_DIR}/include/ps2_recompiled_functions.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/include/ps2_recompiled_stubs.h")
+        "${PS2X_GENERATED_INCLUDE_DIR}/ps2_recompiled_functions.h"
+        "${PS2X_GENERATED_INCLUDE_DIR}/ps2_recompiled_stubs.h")
         if(EXISTS "${PS2X_RUNNER_GENERATED_HEADER}")
             list(APPEND PS2X_RUNNER_PCH_HEADERS "${PS2X_RUNNER_GENERATED_HEADER}")
         endif()
@@ -598,6 +612,12 @@ endif()
 
 if(PS2X_IS_ANDROID)
     target_sources(ps2EntryRunner PRIVATE src/lib/ps2_android_runtime.cpp)
+endif()
+
+if(NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
+    # Translates a game's VU1 microprograms to C++ (see the top of the file). Built on request.
+    add_executable(vu1gen EXCLUDE_FROM_ALL tools/vu1gen.cpp)
+    target_link_libraries(vu1gen PRIVATE ps2_runtime)
 endif()
 
 install(TARGETS ps2_runtime ps2EntryRunner
