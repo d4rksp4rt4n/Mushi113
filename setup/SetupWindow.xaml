@@ -301,6 +301,7 @@
               </UniformGrid>
             </Border>
             <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,8,0,12" TextWrapping="Wrap" Text="How finely the graphics card draws the 3D scenes. 3x suits a 1080p screen, 6x a 4K one."/>
+            <CheckBox x:Name="Widescreen" Margin="0,0,0,8" Content="Widescreen 3D (menus and text stay 4:3)"/>
             <CheckBox x:Name="Fullscreen" Content="Full screen (F11 switches while playing)"/>
           </StackPanel>
         </Border>

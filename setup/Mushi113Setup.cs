@@ -33,11 +33,12 @@ class Options
     public string Disc = "";         // the image the files came from: the other language needs it again
     public int Scale = 3;            // PS2X_GS_SCALE: 0 the PS2's own resolution, or times that
     public bool Fullscreen = true;
+    public bool Widescreen = false;
 }
 
 class Setup
 {
-    public const string Version = "1.1";
+    public const string Version = "1.2";
     const string Project = "d4rksp4rt4n/Mushi113";
     public const string MsLicense = "https://go.microsoft.com/fwlink/?LinkId=2086102";
     public const string TranslationPage = "https://github.com/tehmugi/patches_release";
@@ -156,12 +157,13 @@ class Setup
             else if (key == "disc") Options.Disc = value;
             else if (key == "scale" && int.TryParse(value, out n) && n >= 0 && n <= 8) Options.Scale = n;
             else if (key == "fullscreen") Options.Fullscreen = value == "1";
+            else if (key == "widescreen") Options.Widescreen = value == "1";
         }
     }
     public void SaveOptions()
     {
         if (!Directory.Exists(Root)) return;
-        File.WriteAllLines(OptionsFile, new[] { "language=" + Options.Language, "disc=" + Options.Disc, "scale=" + Options.Scale, "fullscreen=" + (Options.Fullscreen ? 1 : 0) });
+        File.WriteAllLines(OptionsFile, new[] { "language=" + Options.Language, "disc=" + Options.Disc, "scale=" + Options.Scale, "fullscreen=" + (Options.Fullscreen ? 1 : 0), "widescreen=" + (Options.Widescreen ? 1 : 0) });
     }
 
     // ---- update check: a newer setup release, or new source commits (setting up again gets them) ----
@@ -509,7 +511,9 @@ class Setup
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         psi.EnvironmentVariables["PS2X_CD_IMAGE"] = @"..\" + Language + ".iso";
-        psi.EnvironmentVariables["PS2X_GS_SCALE"] = Options.Scale.ToString();
+        // Only the graphics card draws widescreen: at the PS2's resolution that is 1, not 0.
+        psi.EnvironmentVariables["PS2X_GS_SCALE"] = (Options.Widescreen ? Math.Max(Options.Scale, 1) : Options.Scale).ToString();
+        psi.EnvironmentVariables["PS2X_WIDESCREEN"] = Options.Widescreen ? "1" : "0";
         psi.EnvironmentVariables["PS2X_FULLSCREEN"] = Options.Fullscreen ? "1" : "0";
         psi.EnvironmentVariables["PS2X_WINDOW_TITLE"] = "Mushi113";
         // Its messages go to game.log, for reports: only the last run's.

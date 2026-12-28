@@ -652,15 +652,50 @@ bool GSHiresBackend::record(const GSPrimitiveBatch &batch)
     }
 
     HiresFrame &frame = *m_frame;
-    if (frame.commands.empty() || frame.commands.back().picture || !(frame.commands.back().state == draw))
+    const auto add = [&frame](const DrawState &how, const Vertex *vertices, uint32_t number)
     {
-        Command command;
-        command.state = std::move(draw);
-        command.first = static_cast<uint32_t>(frame.vertices.size());
-        frame.commands.push_back(std::move(command));
+        if (frame.commands.empty() || frame.commands.back().picture || !(frame.commands.back().state == how))
+        {
+            Command command;
+            command.state = how;
+            command.first = static_cast<uint32_t>(frame.vertices.size());
+            frame.commands.push_back(std::move(command));
+        }
+        frame.vertices.insert(frame.vertices.end(), vertices, vertices + number);
+        frame.commands.back().count += number;
+    };
+
+    // Widescreen: the picture is shown 16:9, and the game's camera is wider to match (game_overrides.cpp).
+    // What the game draws flat (menus, text, gauges, films) keeps its shape in the middle; fades cover everything.
+    if (Widescreen())
+    {
+        constexpr double kFront = 0xFFFF00; // flat things are in front of all others; shadows on the ground are not
+        const bool sprite = prim.type == GS_PRIM_SPRITE;
+        const bool flat = sprite ? !prim.tme || prim.fst : prim.tme && prim.fst && v[2].z >= kFront;
+        m_sceneDrawn = m_sceneDrawn || !flat;
+        const float width = static_cast<float>(fbw * 64u), side = width / 8.0f;
+        const bool covers = sprite && out[0].x <= 0.0f && out[5].x >= width;
+        if (flat && covers && prim.tme && m_sceneDrawn)
+        {
+            // A still picture hides the scene behind it, so hide that at its sides too.
+            DrawState black = draw;
+            black.texture = nullptr;
+            Vertex sides[6];
+            std::copy(out, out + 6, sides);
+            for (Vertex &corner : sides)
+                corner.r = corner.g = corner.b = 0;
+            add(black, sides, 6);
+        }
+        if (flat && !(covers && !prim.tme))
+        {
+            for (uint32_t i = 0; i < count; ++i)
+                out[i].x = side + out[i].x * 0.75f;
+            draw.scissor.x0 = static_cast<uint16_t>(side + draw.scissor.x0 * 0.75f);
+            draw.scissor.x1 = static_cast<uint16_t>(side + (draw.scissor.x1 + 1u) * 0.75f - 1.0f);
+        }
     }
-    frame.vertices.insert(frame.vertices.end(), out, out + count);
-    frame.commands.back().count += count;
+
+    add(draw, out, count);
 
     if (m_frameIndex < m_cpuDrawsUntil)
         return false;
@@ -718,6 +753,7 @@ PresentationFrame GSHiresBackend::Present(const GSPresentationRequest &request)
             drawn.lines = 0u;
         }
     m_lastTargetValid = false;
+    m_sceneDrawn = false;
     queueFrame();
 
     if (m_frameIndex < m_cpuDrawsUntil)
@@ -744,6 +780,16 @@ uint32_t GSHiresBackend::Scale()
     }();
     return s_scale;
 #endif
+}
+
+bool GSHiresBackend::Widescreen()
+{
+    static const bool s_wide = []
+    {
+        const char *text = std::getenv("PS2X_WIDESCREEN");
+        return text && std::strcmp(text, "1") == 0 && Scale() != 0u;
+    }();
+    return s_wide;
 }
 
 #if defined(PLATFORM_VITA)

@@ -42,6 +42,9 @@ public:
     // PS2X_GS_SCALE: how many times the original width the graphics card draws (default 3), 0 to not use this at all.
     static uint32_t Scale();
 
+    // PS2X_WIDESCREEN=1: show a 16:9 picture. Needs the graphics card (Scale() above 0).
+    static bool Widescreen();
+
     struct Picture
     {
         uint32_t textureId = 0;
@@ -102,4 +105,5 @@ private:
     GSTransferCommand m_transfer{};
     GSContext m_lastTarget{}; // frame, zbuf and scissor of the previous primitive, already in m_pending if valid
     bool m_lastTargetValid = false;
+    bool m_sceneDrawn = false; // something 3D since the last Present()
 };

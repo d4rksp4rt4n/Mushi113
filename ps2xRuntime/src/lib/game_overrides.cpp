@@ -4,8 +4,10 @@
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
 #include "ps2_log.h"
+#include "runtime/gs/gs_hires_backend.h"
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -181,3 +183,32 @@ namespace ps2_game_overrides
         }
     }
 }
+
+namespace
+{
+    // SLPS-20488: every 3D view is set up by one function, from a horizontal scale and the edges of the
+    // picture (for leaving out what is not in sight). A wider picture needs both widened.
+    PS2Runtime::RecompiledFunction s_setUpView = nullptr;
+
+    void setUpWideView(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        constexpr uint32_t kScaleX = 0x5328B8u, kLeftEdge = 0x5328D0u, kRightEdge = 0x5328E0u;
+        const auto put = [&](uint32_t address, float value)
+        { std::memcpy(rdram + address, &value, sizeof(value)); };
+        put(kScaleX, 0.75f); // the game writes 1 right before each call
+        put(kLeftEdge, -320.0f / 0.75f);
+        put(kRightEdge, 320.0f / 0.75f);
+        s_setUpView(rdram, ctx, runtime);
+    }
+
+    void widenView(PS2Runtime &runtime)
+    {
+        constexpr uint32_t kSetUpView = 0x3079E8u;
+        if (!GSHiresBackend::Widescreen() || !runtime.hasFunction(kSetUpView))
+            return;
+        s_setUpView = runtime.lookupFunction(kSetUpView);
+        runtime.replaceFunction(kSetUpView, setUpWideView);
+    }
+}
+
+PS2_REGISTER_GAME_OVERRIDE("SLPS-20488 widescreen", "SLPS_204.88", 0x300008u, 0u, widenView)

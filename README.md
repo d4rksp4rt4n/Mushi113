@@ -13,6 +13,7 @@ PC and git ignores it. Never commit or share it, the built game, or anything fro
 ## What the port adds
 
 - **Higher resolution:** the 3D scenes drawn at 2x to 6x the PS2's resolution, on the graphics card.
+- **Widescreen**, if you turn it on: the 3D scenes show more at the sides, while menus and text keep their 4:3 shape.
 - **60 frames a second** in the scenes measured so far, crowds of insects included.
 - **Full screen or a window**, with F11 to switch while playing.
 - **Keyboard or gamepad.**
@@ -39,7 +40,7 @@ PC and git ignores it. Never commit or share it, the built game, or anything fro
 2. Choose your disc image and the language, then press **SET UP**. It asks you to accept Microsoft's license
    for the C++ libraries, then downloads the build tools, this source and the translation, reads your disc
    and builds the game. The first time takes 5 to 30 minutes, depending on your PC and connection.
-3. Press **PLAY**. The Settings tab has the resolution and full screen.
+3. Press **PLAY**. The Settings tab has the resolution, widescreen and full screen.
 
 Nothing is installed outside that folder except Microsoft's Visual C++ runtime, if yours is older than the game needs.
 

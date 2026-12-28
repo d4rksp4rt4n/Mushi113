@@ -72,6 +72,7 @@ class SetupWindow
         WireHome();
         ShowOptions();
         foreach (var n in Scales) { int scale = n; Toggle("Scale" + n).Checked += delegate { setup.Options.Scale = scale; setup.SaveOptions(); }; }
+        Toggle("Widescreen").Click += delegate { setup.Options.Widescreen = Toggle("Widescreen").IsChecked == true; setup.SaveOptions(); };
         Toggle("Fullscreen").Click += delegate { setup.Options.Fullscreen = Toggle("Fullscreen").IsChecked == true; setup.SaveOptions(); };
         Toggle("NewEn").Checked += delegate { setup.Options.Language = "en"; Refresh(); };
         Toggle("NewJp").Checked += delegate { setup.Options.Language = "jp"; Refresh(); };
@@ -188,6 +189,7 @@ class SetupWindow
         Toggle(o.Language == "jp" ? "NewJp" : "NewEn").IsChecked = true;
         Toggle("Scale" + Scales.OrderBy(n => Math.Abs(n - o.Scale)).First()).IsChecked = true;
         Toggle("Fullscreen").IsChecked = o.Fullscreen;
+        Toggle("Widescreen").IsChecked = o.Widescreen;
         Box("Disc").Text = o.Disc;
     }
 

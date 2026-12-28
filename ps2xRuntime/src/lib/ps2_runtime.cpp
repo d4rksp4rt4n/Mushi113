@@ -845,7 +845,7 @@ bool PS2Runtime::initialize(const char *title)
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
 #else
         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+        InitWindow(GSHiresBackend::Widescreen() ? HOST_WINDOW_HEIGHT * 16 / 9 : HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
@@ -2669,8 +2669,9 @@ void PS2Runtime::run()
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
         // A TV shows the picture as 4:3 whatever the number of lines: many games draw 640x224 fields.
-        const float dstWidth = std::min(screenWidth, screenHeight * 4.0f / 3.0f);
-        const float dstHeight = dstWidth * 3.0f / 4.0f;
+        const float aspect = GSHiresBackend::Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f;
+        const float dstWidth = std::min(screenWidth, screenHeight * aspect);
+        const float dstHeight = dstWidth / aspect;
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,
             (screenHeight - dstHeight) * 0.5f,
