@@ -1,6 +1,5 @@
 # Mushi113
-
-![Mushi113](setup/art/banner.jpg)
+<img width="2000" height="600" alt="banner" src="https://github.com/user-attachments/assets/ea2ef2c8-a320-4b78-bb08-711eb1595912" />
 
 A native PC port of the PlayStation 2 game *Simple 2000 Series Vol. 113: The Tairyou Jigoku* (SLPS-20488),
 in Japanese or English, built by statically recompiling the game's program with
