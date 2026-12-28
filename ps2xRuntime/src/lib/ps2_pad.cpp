@@ -99,15 +99,25 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         data[5] = static_cast<uint8_t>(128 + ry * 127);
     }
 
-    // The keyboard works next to a connected gamepad.
-    const uint16_t gamepadBtns = btns;
-    if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+    // The keyboard works next to a connected gamepad. WASD is the left stick and the arrow keys are the
+    // D-pad, never both from one key: in Tairyou Jigoku, D-pad up opens the quick inventory and stops the
+    // walking that the stick does.
+    uint16_t stick = 0u;
+    if (IsKeyDown(KEY_W))
+        stick |= PAD_UP;
+    if (IsKeyDown(KEY_S))
+        stick |= PAD_DOWN;
+    if (IsKeyDown(KEY_A))
+        stick |= PAD_LEFT;
+    if (IsKeyDown(KEY_D))
+        stick |= PAD_RIGHT;
+    if (IsKeyDown(KEY_UP))
         clearBit(PAD_UP);
-    if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+    if (IsKeyDown(KEY_DOWN))
         clearBit(PAD_DOWN);
-    if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+    if (IsKeyDown(KEY_LEFT))
         clearBit(PAD_LEFT);
-    if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+    if (IsKeyDown(KEY_RIGHT))
         clearBit(PAD_RIGHT);
     if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
         clearBit(PAD_CROSS);
@@ -131,7 +141,8 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         clearBit(PAD_SELECT);
 
     // Debug: PS2X_AUTOPAD="seconds:mask,..." holds a PAD_* button mask (hex) from that time on,
-    // e.g. "40:8,40.5:0" taps START at 40s. Lets automated runs reach in-game states.
+    // e.g. "40:8,40.5:0" taps START at 40s. Lets automated runs reach in-game states. Directions also
+    // push the left stick.
     static const std::vector<std::pair<double, uint16_t>> s_script = []
     {
         std::vector<std::pair<double, uint16_t>> script;
@@ -158,19 +169,15 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
             if (now >= at)
                 held = mask;
         clearBit(held);
+        stick |= held;
     }
 
-    // Directions from the keyboard also push the left stick fully: many games (Tairyou Jigoku among
-    // them) use the D-pad for menus but move the character with the stick only.
-    {
-        const uint16_t keys = gamepadBtns & static_cast<uint16_t>(~btns); // pressed, but not on the gamepad
-        const bool left = (keys & PAD_LEFT) != 0u, right = (keys & PAD_RIGHT) != 0u;
-        const bool up = (keys & PAD_UP) != 0u, down = (keys & PAD_DOWN) != 0u;
-        if (left != right)
-            data[6] = left ? 0x00u : 0xFFu;
-        if (up != down)
-            data[7] = up ? 0x00u : 0xFFu;
-    }
+    const bool left = (stick & PAD_LEFT) != 0u, right = (stick & PAD_RIGHT) != 0u;
+    const bool up = (stick & PAD_UP) != 0u, down = (stick & PAD_DOWN) != 0u;
+    if (left != right)
+        data[6] = left ? 0x00u : 0xFFu;
+    if (up != down)
+        data[7] = up ? 0x00u : 0xFFu;
 
     static std::atomic<uint16_t> s_lastBtns{0xFFFFu};
     g_ps2PadReads.fetch_add(1u, std::memory_order_relaxed);

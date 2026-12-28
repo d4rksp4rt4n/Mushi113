@@ -38,7 +38,7 @@ class Options
 
 class Setup
 {
-    public const string Version = "1.3";
+    public const string Version = "1.4";
     const string Project = "d4rksp4rt4n/Mushi113";
     public const string MsLicense = "https://go.microsoft.com/fwlink/?LinkId=2086102";
     public const string TranslationPage = "https://github.com/tehmugi/patches_release";

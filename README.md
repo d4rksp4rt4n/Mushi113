@@ -65,7 +65,8 @@ administrator rights. Windows only: the build uses PowerShell and Windows tools.
 
 | PlayStation 2 | Keyboard |
 |---|---|
-| Move | W A S D or the arrow keys |
+| Left stick (walk) | W A S D |
+| D-pad (up: quick inventory) | Arrow keys |
 | Circle (confirm) | C |
 | Cross (back) | X or Space |
 | Square / Triangle | Z / V |
