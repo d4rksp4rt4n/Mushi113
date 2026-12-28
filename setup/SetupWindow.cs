@@ -80,7 +80,7 @@ class SetupWindow
         timer.Start();
         Refresh();
         Open("Home");
-        setup.CheckUpdates((text, url) => w.Dispatcher.BeginInvoke(new Action(() => ShowUpdate(text, url))));
+        if (!Setup.Launcher) setup.CheckUpdates((text, url) => w.Dispatcher.BeginInvoke(new Action(() => ShowUpdate(text, url))));
     }
 
     static Stream Resource(string name) { return typeof(SetupWindow).Assembly.GetManifestResourceStream(name); }

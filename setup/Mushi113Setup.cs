@@ -38,7 +38,7 @@ class Options
 
 class Setup
 {
-    public const string Version = "1.2";
+    public const string Version = "1.3";
     const string Project = "d4rksp4rt4n/Mushi113";
     public const string MsLicense = "https://go.microsoft.com/fwlink/?LinkId=2086102";
     public const string TranslationPage = "https://github.com/tehmugi/patches_release";
@@ -68,11 +68,14 @@ class Setup
     string GameExe { get { return Path.Combine(Root, "build", Language, @"ps2xRuntime\Release\ps2EntryRunner.exe"); } }
     // Written last: the source commit the build was made from.
     string Marker { get { return Path.Combine(Root, "build", Language + ".built"); } }
+    // Written last by a --prepare that worked, with the setup version and language: a new release builds again.
+    string Prepared { get { return Path.Combine(Root, ".mushi113-built"); } }
     string OptionsFile { get { return Path.Combine(Root, "mushi113.ini"); } }
 
-    // Without the window: --prepare sets up and builds, printing "progress <0..1> <text>" lines;
-    // --play starts the built game and returns its exit code.
+    // RecompLauncher (and anyone without the window): --prepare sets up and builds, printing
+    // "progress <0..1> <text>" lines; --play starts the built game and returns its exit code.
     static TextWriter cli;
+    public static readonly bool Launcher = Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1";
     static bool acceptMs;
 
     // Set by the window; unused from the command line.
@@ -104,16 +107,24 @@ class Setup
                 }
             }
             acceptMs = args.Contains("--accept-microsoft-license");
-            if (!setup.InstallTools() || !setup.SetUp(Arg(args, "--game"))) return 1;
-            Progress(1, "Ready");
-            return 0;
+            return setup.Prepare(Arg(args, "--game")) ? 0 : 1;
         }
         catch (Exception e) { cli.WriteLine("Error: " + e.Message); return 1; }
     }
     static int ShowWindow() { SetupWindow.Run(new Setup()); return 0; }  // apart, so the command line loads no UI
+    bool Prepare(string disc)
+    {
+        string now = Version + " " + Language;
+        if (Built() && File.Exists(Prepared) && File.ReadAllText(Prepared).Trim() == now) { Progress(1, "Already built"); return true; }
+        File.Delete(Prepared);
+        if (!InstallTools() || !SetUp(disc)) return false;
+        File.WriteAllText(Prepared, now);
+        Progress(1, "Ready");
+        return true;
+    }
     static string Arg(string[] args, string name)
     {
-        var a = args.FirstOrDefault(x => x.StartsWith(name + "="));
+        var a = args.LastOrDefault(x => x.StartsWith(name + "="));
         return a == null ? null : a.Substring(name.Length + 1).Trim('"');
     }
     static void Progress(double at, string text)
@@ -372,12 +383,13 @@ class Setup
     {
         if (InRepo) return true;
         string git = Path.Combine(Toolchain, @"git\cmd\git.exe");
+        string from = Environment.GetEnvironmentVariable("MUSHI113_SOURCE") ?? "https://github.com/" + Project + ".git";  // for trying a change before it is out
+        if (cli != null) return GetReleaseSource(git, from);
         if (!SourceReady())
         {
             if (Directory.Exists(Repo) && Directory.EnumerateFileSystemEntries(Repo).Any())
                 return Fail(Repo + " exists but isn't the Mushi113 source. Move it away or pick another folder.");
             Log("Downloading the Mushi113 source...");
-            string from = Environment.GetEnvironmentVariable("MUSHI113_SOURCE") ?? "https://github.com/" + Project + ".git";  // for trying a change before it is out
             return Run(git, "clone --depth 1 \"" + from + "\" \"" + Repo + "\"", Root) == 0;
         }
         Log("Updating the source...");
@@ -385,27 +397,60 @@ class Setup
         return true;
     }
 
+    // Without the window: the source of this very release, so the build matches it. A run can be stopped at
+    // any moment, so what one leaves behind must not stop the next.
+    bool GetReleaseSource(string git, string from)
+    {
+        string tag = "setup-v" + Version, part = Repo + ".part";
+        Log("Getting the source of " + tag + "...");
+        if (SourceReady())
+        {
+            foreach (var left in Directory.GetFiles(Path.Combine(Repo, ".git"), "*.lock")) File.Delete(left);
+            return Run(git, "-C \"" + Repo + "\" fetch --depth 1 origin " + tag, Root) == 0 && Run(git, "-C \"" + Repo + "\" checkout --force FETCH_HEAD", Root) == 0
+                || Fail("Couldn't get the source of " + tag + ". Check the connection and try again.");
+        }
+        if (Directory.Exists(Repo) && Directory.EnumerateFileSystemEntries(Repo).Any())
+            return Fail(Repo + " exists but isn't the Mushi113 source. Move it away or pick another folder.");
+        if (Directory.Exists(part))
+        {
+            foreach (var f in Directory.GetFiles(part, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);  // Git's own are read-only
+            Directory.Delete(part, true);
+        }
+        if (Run(git, "clone --depth 1 --branch " + tag + " \"" + from + "\" \"" + part + "\"", Root) != 0) return Fail("Couldn't get the source of " + tag + ". Check the connection and try again.");
+        if (Directory.Exists(Repo)) Directory.Delete(Repo);
+        Directory.Move(part, Repo);
+        return true;
+    }
+
+    // RecompLauncher asks for the disc again, with the reason.
+    bool WrongDisc(string reason)
+    {
+        Log(reason);
+        if (cli != null) cli.WriteLine("wrong-input game " + reason);
+        return false;
+    }
+
     // Disc image (either language) to <root>\disc\<language>.iso and its files next to it.
     bool GetGame(string disc)
     {
-        if (string.IsNullOrWhiteSpace(disc) || !File.Exists(disc)) return Fail("Choose your disc image first.");
+        if (string.IsNullOrWhiteSpace(disc) || !File.Exists(disc)) return WrongDisc("Choose your disc image first.");
         string cue = disc;
         if (disc.EndsWith(".cue", StringComparison.OrdinalIgnoreCase))
         {
             var name = Regex.Match(File.ReadAllText(disc), "FILE\\s+\"([^\"]+)\"");
             if (name.Success) disc = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(disc)), name.Groups[1].Value);
-            if (!name.Success || !File.Exists(disc)) return Fail("The .bin file of " + Path.GetFileName(cue) + " isn't next to it.");
+            if (!name.Success || !File.Exists(disc)) return WrongDisc("The .bin file of " + Path.GetFileName(cue) + " isn't next to it.");
         }
         long size = new FileInfo(disc).Length;
         const string Wanted = "The setup needs an image of SLPS-20488 (Simple 2000 Series Vol. 113: The Tairyou Jigoku), 279,859,776 bytes, CRC-32 62F40224, or the same with the English translation v1.00.";
-        if (size != BinSize && size != IsoSize) return Fail("This isn't a supported disc image. " + Wanted);
+        if (size != BinSize && size != IsoSize) return WrongDisc("This isn't a supported disc image. " + Wanted);
         Log("Checking " + Path.GetFileName(disc) + "...");
         uint crc;
         using (var f = File.OpenRead(disc)) crc = Crc.Copy(f, null, 1, 0, 1);
         Log("CRC-32 " + crc.ToString("X8"));
         bool japanese = crc == JapaneseBin || crc == JapaneseIso, english = crc == EnglishBin || crc == EnglishIso;
-        if (!japanese && !english) return Fail("This image is damaged, or another version of the game. " + Wanted);
-        if (english && Language == "jp") return Fail("This image is already translated: Japanese needs the original one.");
+        if (!japanese && !english) return WrongDisc("This image is damaged, or another version of the game. " + Wanted);
+        if (english && Language == "jp") return WrongDisc("This image is already translated: Japanese needs the original one.");
 
         string work = Path.Combine(Root, "disc", "work"), iso = Path.Combine(work, "game.iso");
         if (Directory.Exists(work)) Directory.Delete(work, true);
@@ -415,7 +460,7 @@ class Setup
             string image = disc;
             if (japanese && Language == "en")
             {
-                if (size != BinSize) return Fail("The translation needs the image as .bin, not .iso.");
+                if (size != BinSize) return WrongDisc("The translation needs the image as .bin, not .iso.");
                 image = Translate(disc, work);
                 if (image == null) return false;
             }

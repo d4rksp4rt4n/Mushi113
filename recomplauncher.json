@@ -1,0 +1,108 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Mushi113",
+  "repo": "d4rksp4rt4n/Mushi113",
+  "system": {
+    "windows": { "version": "10" },
+    "minimum": {
+      "os": "Windows 10 or 11, 64-bit",
+      "gpu": "A graphics card with OpenGL 3.3",
+      "storage": "About 8 GB"
+    }
+  },
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your SLPS-20488 disc image: the .cue file with its .bin beside it, or the .bin",
+      "help": "An .iso works only for the Japanese version, or if it already has the English translation v1.00.",
+      "formats": [{ "type": "file", "extensions": ["cue", "bin", "iso"] }],
+      "check": { "ids": ["SLPS-20488"] },
+      "dumps": [
+        { "name": "Japan", "size": 279859776, "crc32": "62f40224" },
+        { "name": "Japan, with the English translation v1.00", "size": 279859776, "crc32": "37a00cae" }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": ["Mushi113Setup.exe"],
+    "args": ["--prepare", "--language=en", "--game={input:game}"],
+    "label": "Building the game from source (first time, 5 to 30 minutes)",
+    "keeps_copy": true,
+    "done": ["{install}/.mushi113-built"],
+    "options": [
+      {
+        "id": "msvc",
+        "label": "Microsoft C++ runtime libraries and Windows SDK",
+        "note": "The build tools download them from Microsoft (about 1.6 GB, no administrator rights).",
+        "required": true,
+        "args": ["--accept-microsoft-license"],
+        "license": { "name": "Microsoft Visual Studio license terms", "url": "https://go.microsoft.com/fwlink/?LinkId=2086102" }
+      },
+      {
+        "id": "japanese",
+        "label": "Play in Japanese",
+        "note": "Off: in English, with the fan translation by Mugi, NCDyson and Bunkai, downloaded from their page. Each language has its own saves.",
+        "default": false,
+        "args": ["--language=jp"]
+      }
+    ]
+  },
+  "start": {
+    "program": ["Mushi113Setup.exe"],
+    "args": ["--play"],
+    "opens": "game"
+  },
+  "config": [
+    { "format": "ini", "file": [{ "path": "{install}/mushi113.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "scale",
+      "label": "Resolution",
+      "help": "What the 3D scenes are drawn at.",
+      "choices": [
+        { "label": "PS2", "set": { "scale": "0" } },
+        { "label": "2x", "set": { "scale": "2" } },
+        { "label": "3x", "set": { "scale": "3" } },
+        { "label": "4x", "set": { "scale": "4" } },
+        { "label": "6x", "set": { "scale": "6" } }
+      ],
+      "defaults": { "scale": "3" }
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen",
+      "help": "The 3D scenes show more at the sides. Menus and text stay 4:3.",
+      "choices": [
+        { "label": "Off", "set": { "widescreen": "0" } },
+        { "label": "On", "set": { "widescreen": "1" } }
+      ],
+      "defaults": { "widescreen": "0" }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "help": "F11 switches while playing.",
+      "choices": [
+        { "label": "On", "set": { "fullscreen": "1" } },
+        { "label": "Off", "set": { "fullscreen": "0" } }
+      ],
+      "defaults": { "fullscreen": "1" }
+    }
+  ],
+  "saves": [
+    "{install}/disc/en/mc0",
+    "{install}/disc/en/mc1",
+    "{install}/disc/jp/mc0",
+    "{install}/disc/jp/mc1"
+  ],
+  "folders": {
+    "game": [{ "path": "{install}/disc" }],
+    "logs": [{ "path": "{install}" }],
+    "saves": [
+      { "path": "{install}/disc/en/mc0", "if": "{install}/disc/en/mc0" },
+      { "path": "{install}/disc/jp/mc0" }
+    ]
+  }
+}

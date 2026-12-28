@@ -1,6 +1,8 @@
 # Mushi113
 <img width="2000" height="600" alt="banner" src="https://github.com/user-attachments/assets/ea2ef2c8-a320-4b78-bb08-711eb1595912" />
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A native PC port of the PlayStation 2 game *Simple 2000 Series Vol. 113: The Tairyou Jigoku* (SLPS-20488),
 in Japanese or English, built by statically recompiling the game's program with
 [PS2Recomp](https://github.com/ran-j/PS2Recomp). *Mushi* is Japanese for "bug"; you will see why.
@@ -50,6 +52,15 @@ Nothing is installed outside that folder except Microsoft's Visual C++ runtime, 
 **If something goes wrong**, open an [issue](https://github.com/d4rksp4rt4n/Mushi113/issues) with `setup.log` (setting up)
 or `game.log` (playing). Both name folders on your PC, so look through them first.
 
+### With RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com) runs the same setup without its window
+(`Mushi113Setup.exe --prepare`): pick your disc image, tick Microsoft's license for the build tools, and
+"Play in Japanese" if you don't want the translation. It builds the source of that release (its `setup-v`
+tag), and its settings are the ones above. It needs the
+[Visual C++ runtime](https://aka.ms/vc14/vc_redist.x64.exe) installed first, since its installer asks for
+administrator rights. Windows only: the build uses PowerShell and Windows tools.
+
 ## Controls
 
 | PlayStation 2 | Keyboard |
@@ -67,10 +78,8 @@ A gamepad has the buttons in the PlayStation's places.
 
 ## What has been tested
 
-- **English:** played from the start through the first level and its boss, saving, and into the next part.
-  Several later levels were started to check their speed.
-- **Japanese:** the start of the game, a crowd of insects and saving.
-- **Not played yet:** the bosses after the first one, and the ending. Reports are welcome.
+- **English:** played from start to finish, in widescreen at 3x.
+- **Japanese:** the start of the game, a crowd of insects and saving. Reports are welcome.
 
 ## Build by hand
 
