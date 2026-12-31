@@ -1,7 +1,7 @@
 # Mushi113
 <img width="2000" height="600" alt="banner" src="https://github.com/user-attachments/assets/ea2ef2c8-a320-4b78-bb08-711eb1595912" />
 
-<a href="[https://recomplauncher.com](https://recomplauncher.com/game/mushi113)"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<a href="https://recomplauncher.com/game/mushi113"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 A native PC port of the PlayStation 2 game *Simple 2000 Series Vol. 113: The Tairyou Jigoku* (SLPS-20488),
 in Japanese or English, built by statically recompiling the game's program with
